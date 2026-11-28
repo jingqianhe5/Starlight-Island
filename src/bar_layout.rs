@@ -23,7 +23,33 @@ pub(crate) fn valid_order(order:&[usize])->bool {
     order.len()==DEFAULT_ORDER.len() && DEFAULT_ORDER.iter().all(|slot|order.iter().filter(|value|*value==slot).count()==1)
 }
 
+#[cfg(test)]
+static TEST_ANIMATIONS_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+pub(crate) struct TestAnimationsGuard(u8);
+
+#[cfg(test)]
+impl Drop for TestAnimationsGuard {
+    fn drop(&mut self) {
+        TEST_ANIMATIONS_OVERRIDE.store(self.0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 仅测试期覆盖系统动画开关，避免无头 CI 环境关闭系统动效导致脉冲测试被跳过。
+#[cfg(test)]
+pub(crate) fn force_animations_for_test(enabled: bool) -> TestAnimationsGuard {
+    let prev = TEST_ANIMATIONS_OVERRIDE.swap(if enabled { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    TestAnimationsGuard(prev)
+}
+
 pub(crate) fn animations_enabled()->bool {
+    #[cfg(test)]
+    match TEST_ANIMATIONS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     #[cfg(windows)] {
         static ENABLED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
         *ENABLED.get_or_init(||{

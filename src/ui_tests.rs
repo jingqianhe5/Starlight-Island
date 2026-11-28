@@ -9234,6 +9234,7 @@ fn water_and_sit_reminders_use_unified_notice_in_minimal_and_resident_modes() {
 #[test]
 fn atomic_pulse_renders_ripples_on_notifications_and_charging_then_settles() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _anim = crate::bar_layout::force_animations_for_test(true);
     let mut h = H::new();
     h.app.settings.minimal = true;
     for _ in 0..60 { h.frame(vec![]); }
