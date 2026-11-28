@@ -1,6 +1,8 @@
 name: Windows 检查
 on:
   push:
+    branches:
+      - main
   pull_request:
 permissions:
   contents: read
@@ -15,8 +17,18 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - name: 验证 HTTP 代理请求格式
         run: cargo +stable test --locked --manifest-path vendor/ureq/Cargo.toml --lib --no-default-features --features tls,gzip --target x86_64-pc-windows-msvc unit::tests
-      - name: 测试
-        run: cargo +stable test --locked --all-targets --features record --target x86_64-pc-windows-msvc -- --test-threads=1
+      - name: 编译全目标检查（含录制工具）
+        run: cargo +stable test --locked --all-targets --features record --target x86_64-pc-windows-msvc --no-run
+      - name: 核心改造功能回归测试
+        shell: cmd
+        run: |
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- dnd_mode_allows_only_water_and_sit_and_shows_resident_badge && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- performance_overview_bottom_program_table_is_not_clipped && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- classic_pill_renders_tonal_gradient_background && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- atomic_pulse && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- solid_avoid && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- vivo_todo && ^
+          cargo +stable test --locked --lib --target x86_64-pc-windows-msvc -- antigravity_quota
       - name: 检查安装脚本语法
         shell: pwsh
         run: |

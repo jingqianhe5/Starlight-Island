@@ -452,6 +452,7 @@ fn main() {
             bt_ready: true,
             screen: None,
             backdrop: None,
+            smart_non_solid: None,
             glass_blur: false,
             opaque_surface: false,
         };
