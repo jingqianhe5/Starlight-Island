@@ -80,6 +80,19 @@ pub struct Day {
     pub rain: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hour {
+    pub label: String,
+    pub temp: f32,
+    pub code: u8,
+    pub rain: u32,
+    pub wind: f32,
+    #[serde(default = "default_day")]
+    pub day: bool,
+}
+
+fn default_day() -> bool { true }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SunTimes {
     pub day_start: i64,
@@ -147,6 +160,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub sun_times: Option<SunTimes>,
     pub days: Vec<Day>,
+    #[serde(default)]
+    pub hourly: Vec<Hour>,
     /// 取得这份数据的 Unix 时间（秒）。
     pub at: i64,
 }
@@ -407,8 +422,10 @@ fn fetch_forecast(agent: &ureq::Agent, position: Position) -> Result<Snapshot, S
         query.append_pair("longitude", &format!("{:.4}", position.lon));
         query.append_pair("current", "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m");
         query.append_pair("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset");
+        query.append_pair("hourly", "temperature_2m,precipitation_probability,weather_code,wind_speed_10m,is_day");
         query.append_pair("timezone", "auto");
         query.append_pair("forecast_days", &FORECAST_DAYS.to_string());
+        query.append_pair("forecast_hours", "16");
     }
     let mut snapshot=parse(&position.label, &get(agent, &url, "天气预报")?)?;
     snapshot.position=Some(position);
@@ -469,8 +486,34 @@ pub fn parse(place: &str, value: &Value) -> Result<Snapshot, String> {
         sunset: hhmm(daily["sunset"].as_array()),
         sun_times: parse_sun_times(value),
         days,
+        hourly: parse_hourly(value),
         at: chrono::Utc::now().timestamp(),
     })
+}
+
+fn parse_hourly(value: &Value) -> Vec<Hour> {
+    let hourly = &value["hourly"];
+    let Some(times) = hourly["time"].as_array() else { return Vec::new(); };
+    let temps = hourly["temperature_2m"].as_array();
+    let codes = hourly["weather_code"].as_array();
+    let rains = hourly["precipitation_probability"].as_array();
+    let winds = hourly["wind_speed_10m"].as_array();
+    let is_days = hourly["is_day"].as_array();
+    let mut out = Vec::new();
+    for (idx, time) in times.iter().enumerate().take(12) {
+        let Some(ts) = time.as_str() else { continue; };
+        let label = ts.get(11..13).map(|h| format!("{h}时")).unwrap_or_else(|| ts.to_string());
+        let Some(temp) = temps.and_then(|a| a.get(idx)).and_then(Value::as_f64) else { continue; };
+        out.push(Hour {
+            label,
+            temp: temp as f32,
+            code: codes.and_then(|a| a.get(idx)).and_then(Value::as_u64).unwrap_or(2) as u8,
+            rain: rains.and_then(|a| a.get(idx)).and_then(Value::as_u64).unwrap_or(0) as u32,
+            wind: winds.and_then(|a| a.get(idx)).and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            day: is_days.and_then(|a| a.get(idx)).and_then(Value::as_u64).unwrap_or(1) != 0,
+        });
+    }
+    out
 }
 
 /// `17:42` 形式的更新时间。
@@ -536,6 +579,7 @@ pub struct State {
     pub cities: CitySearch,
     pub active_position: Option<Position>,
     pub solar_open: bool,
+    pub hourly_open: bool,
     /// 最近一次切换视图的时间（秒），驱动太阳滑入与月亮升起。
     pub solar_at: f64,
     /// 点击涟漪：页面局部坐标与触发时间。

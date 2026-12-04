@@ -100,5 +100,38 @@ impl crate::app::App {
         ui.painter().text(Pos2::new(stage.center().x,stage.bottom()-22.0),egui::Align2::CENTER_CENTER,"按住图标左右拖动",theme::font(11.0,W::Regular),Color32::from_gray(160));
         ui.add_space(8.0);
         ui.label(RichText::new("灰色图标为暂未显示的组件；位置会保留。").size(11.0).color(ui.visuals().weak_text_color()));
+        ui.add_space(10.0);
+        ui.label(RichText::new("自定义显示在岛上的模块").strong().size(12.0).color(ui.visuals().text_color()));
+        ui.add_space(6.0);
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            changed |= ui.checkbox(&mut self.settings.show_clock, "时间").changed();
+            changed |= ui.checkbox(&mut self.settings.show_battery, "电量").changed();
+            changed |= ui.checkbox(&mut self.settings.show_weather, "天气").changed();
+            changed |= ui.checkbox(&mut self.settings.pet, "吉祥物").changed();
+            changed |= ui.checkbox(&mut self.settings.show_performance, "系统性能").changed();
+            let mut music_on = self.settings.visible_pages[0];
+            if ui.checkbox(&mut music_on, "音乐").changed() {
+                self.settings.visible_pages[0] = music_on;
+                changed = true;
+            }
+            let mut focus_on = self.settings.visible_pages[1];
+            if ui.checkbox(&mut focus_on, "专注").changed() {
+                self.settings.visible_pages[1] = focus_on;
+                changed = true;
+            }
+            let mut quota_on = self.settings.visible_pages[6];
+            if ui.checkbox(&mut quota_on, "AI 额度").changed() {
+                self.settings.visible_pages[6] = quota_on;
+                changed = true;
+            }
+        });
+        if changed {
+            if !self.settings.visible_pages.iter().any(|&v| v) {
+                self.settings.visible_pages[0] = true;
+            }
+            self.settings.save();
+        }
     }
 }

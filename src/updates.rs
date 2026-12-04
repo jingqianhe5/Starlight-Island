@@ -80,78 +80,16 @@ impl State {
         true
     }
 
-    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
-        loop {
-            let event = match self.rx.as_ref().map(|rx| rx.try_recv()) {
-                Some(Ok(event)) => event,
-                Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                    self.rx = None; self.cancel = None;
-                    self.automatic_check = false; self.next_check = Some(Instant::now() + RETRY_INTERVAL);
-                    self.message = "检查或下载已中断，请重试。".into(); break;
-                }
-                _ => break,
-            };
-            match event {
-                Event::Checked(result) => {
-                    let automatic = std::mem::take(&mut self.automatic_check);
-                    self.manual_check_after = Some(Instant::now() + MANUAL_INTERVAL);
-                    let delay = if result.is_err() { RETRY_INTERVAL } else { CHECK_INTERVAL };
-                    self.next_check = Some(Instant::now() + delay);
-                    self.dialog_open = matches!(&result, Ok(Some(release)) if !automatic || self.notified_version.as_deref() != Some(release.version.as_str()));
-                    self.focus_requested = self.dialog_open;
-                    if self.dialog_open { if let Ok(Some(release)) = &result { self.notified_version = Some(release.version.clone()); } }
-                    self.remember_check(delay);
-                    self.result = Some(result); self.rx = None;
-                }
-                Event::Progress(value) => self.progress = value,
-                Event::Failed(message) => { self.message = message; self.rx = None; self.cancel = None; }
-                Event::Ready(work) => {
-                    if self.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                        self.rx = None; self.cancel = None;
-                        self.message = "下载已取消".into();
-                        let _ = std::fs::remove_dir_all(work);
-                        continue;
-                    }
-                    let (tx, rx) = mpsc::channel(); self.rx = Some(rx); self.cancel = None;
-                    self.message = "正在准备重启…".into();
-                    let ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        let event = match launch_installer(&work) { Ok(()) => Event::Installed, Err(error) => Event::Failed(error) };
-                        let _ = tx.send(event); ctx.request_repaint();
-                    });
-                }
-                Event::Installed => {
-                    self.rx = None;
-                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-                }
-            }
-        }
-        // 复用主界面的低频轮询；只在实际检查时启动线程，不增加常驻计时线程。
-        if !cfg!(test) && self.should_check(Instant::now()) { self.begin_check(ctx, true, check); }
-        if self.rx.is_some() && !self.automatic_check { ctx.request_repaint_after(Duration::from_millis(100)); }
+    pub(crate) fn poll(&mut self, _ctx: &egui::Context) {
+        // 星芒之岛已彻底禁用在线更新检查与弹窗，防止连接原版更新源并覆盖本地魔改版本。
+        self.rx = None;
+        self.cancel = None;
+        self.dialog_open = false;
+        self.focus_requested = false;
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
-        let wait = self.manual_wait();
-        if ui.add_enabled(self.rx.is_none() && wait.is_zero(), egui::Button::new("检查更新")).clicked() {
-            self.begin_check(ui.ctx(), false, check);
-        }
-        match &self.result {
-            Some(Ok(Some(release))) => {
-                if ui.button(format!("发现新版本 {} · 查看更新", release.version)).clicked() {
-                    self.dialog_open = true; self.focus_requested = true;
-                }
-            }
-            Some(Ok(None)) => { ui.label("当前已是最新版本"); }
-            Some(Err(message)) => { ui.label(message); ui.hyperlink_to("打开发布页", RELEASES); }
-            None if self.rx.is_some() => { ui.label("正在检查…"); }
-            _ => {}
-        }
-        if self.rx.is_none() && !wait.is_zero() {
-            let seconds = wait.as_secs_f64().ceil() as u64;
-            ui.weak(format!("显示上次结果，本机 {seconds} 秒后可重新检查。"));
-            ui.ctx().request_repaint_after(Duration::from_secs(1).min(wait));
-        }
+        ui.weak("已禁用在线更新检查与弹窗（星芒之岛独立版本，不连接原版更新源）。");
         ui.add_space(5.0);
     }
 

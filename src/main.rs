@@ -388,8 +388,8 @@ impl eframe::App for Shell {
         if let Some(start)=_frame.interactive_frame_start {
             self.frame_at=start;
         } else {
-            // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
-            let delay=Duration::from_secs_f64(1.0/60.0).saturating_sub(self.frame_at.elapsed());
+            // 用屏幕刷新率限制帧间隔，支持 60/120/144/240Hz 高刷交互，同时绕过部分 Intel 驱动的忙等待。
+            let delay=Duration::from_secs_f64(1.0/daozai::app::interactive_refresh_hz()).saturating_sub(self.frame_at.elapsed());
             if !delay.is_zero(){std::thread::sleep(delay);}
             self.frame_at=Instant::now();
         }
@@ -462,8 +462,8 @@ impl eframe::App for Shell {
                 self.fullscreen=observation.fullscreen;
             }
             self.hidden=daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
-            // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
-            if self.app.settings.skin.is_glass() && !self.hidden {
+            // 毛玻璃与经典实时透底：在岛体左右两侧和画布底边取样，实时调节深浅对比度。
+            if (self.app.settings.skin.is_glass() || (self.app.settings.skin == daozai::model::Skin::Classic && self.app.settings.glass_blur)) && !self.hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
                 let ppp=ctx.pixels_per_point();
                 if let Some(origin)=self.native.as_ref().and_then(|w|w.logical_origin(ppp)) {

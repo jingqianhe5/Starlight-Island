@@ -537,7 +537,7 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
 // ---------- 天气视图 ----------
 
 /// `lift` / `press`：指针停在、按在日照入口卡上的过渡量。
-fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, press: f32) {
+fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, press: f32, hourly_open: bool) {
     // 上方实况：动态大图标 + 温度 + 描述，右侧四张小卡。
     let kind = weather::kind(snapshot.code, snapshot.day);
     c.glow(66.0, 72.0, 56.0, paint::alpha(tint(kind), 0.16));
@@ -567,8 +567,37 @@ fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, pre
     let nudge = (t * 3.0).sin() * 1.2;
     c.path(&[(tx[1] + tw - 9.0 + nudge, 90.0), (tx[1] + tw - 6.0 + nudge, 94.0), (tx[1] + tw - 9.0 + nudge, 98.0)], 1.3, paint::alpha(SUN, 0.9));
 
-    // 下方七日预报：图标、降水概率，以及贯穿七天的高低温曲线。
+    // 下方预报区：支持在「7 日预报」与「未来 12 小时」之间切换。
     c.seg((24.0, 122.0), (395.0, 122.0), 0.8, Color32::from_white_alpha(16));
+    if hourly_open && !snapshot.hourly.is_empty() {
+        let hours: Vec<_> = snapshot.hourly.iter().take(12).collect();
+        let count = hours.len();
+        let span = 371.0 / count.max(1) as f32;
+        let col = |index: usize| 24.0 + span * (index as f32 + 0.5);
+        let (lo, hi) = hours.iter().fold((f32::MAX, f32::MIN), |(lo, hi), h| (lo.min(h.temp), hi.max(h.temp)));
+        let curve_y = |temp: f32| 194.0 - (temp - lo) / (hi - lo).max(1.0) * 14.0;
+        for (index, hour) in hours.iter().enumerate() {
+            let x = col(index);
+            if index == 0 { c.fill(x - span * 0.48, 125.0, span * 0.96, 94.0, 7.0, Color32::from_white_alpha(9)); }
+            c.text(x, 135.0, &hour.label, 8.5, if index == 0 { W::Semibold } else { W::Regular }, if index == 0 { theme::WHITE } else { theme::GRAY }, H::Center);
+            icon(c, x, 150.0, 14.0, weather::kind(hour.code, hour.day));
+            if hour.rain >= 15 {
+                c.text(x, 166.0, &format!("{}%", hour.rain), 7.5, W::Semibold, RAIN, H::Center);
+            }
+            paint_temp(c, x, 177.0, &temp_text(hour.temp), 9.5, W::Semibold, theme::WHITE, H::Center);
+            if index % 2 == 0 {
+                c.text(x, 214.0, &format!("{:.0}km/h", hour.wind), 7.5, W::Regular, theme::DIM, H::Center);
+            }
+        }
+        if hours.len() >= 2 {
+            let pts: Vec<_> = hours.iter().enumerate().map(|(i, h)| (col(i), curve_y(h.temp))).collect();
+            c.path(&pts, 1.4, paint::alpha(SUN, 0.92));
+            for (i, &(px, py)) in pts.iter().enumerate() {
+                c.circle(px, py, if i == 0 { 2.4 } else { 1.7 }, SUN);
+            }
+        }
+        return;
+    }
     let span = 371.0 / weather::FORECAST_DAYS as f32;
     let col = |index: usize| 24.0 + span * (index as f32 + 0.5);
     let days: Vec<_> = snapshot.days.iter().take(weather::FORECAST_DAYS).collect();
@@ -987,6 +1016,15 @@ impl App {
             if offline { "，当前显示的是缓存" } else { "" }
         ));
 
+        if !self.weather.solar_open && !snapshot.hourly.is_empty() {
+            let toggle = c.hit(334.0, 113.0, 60.0, 16.0, "weather-hourly-toggle").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let active_label = if self.weather.hourly_open { "切 7 日" } else { "12 小时" };
+            c.fill(334.0, 113.0, 60.0, 15.0, 7.5, Color32::from_white_alpha(if toggle.hovered() { 34 } else { 20 }));
+            c.text(364.0, 123.5, active_label, 8.5, W::Semibold, theme::WHITE, H::Center);
+            if toggle.clicked() {
+                self.weather.hourly_open = !self.weather.hourly_open;
+            }
+        }
         let response=c.hit(36.0,34.0,347.0,WEATHER_H-48.0,"weather-view").on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked(){
             self.weather.solar_open=!self.weather.solar_open;
@@ -1011,7 +1049,7 @@ impl App {
         // 两个视图交叉淡入，同时轻微缩放，切换有景深感。
         if mix<1.0 {
             let forecast=c.faded((1.0-mix).powi(2)).scaled(209.5,128.0,1.0-0.04*mix).ghost();
-            paint_forecast(&forecast,&snapshot,t,lift,press);
+            paint_forecast(&forecast,&snapshot,t,lift,press,self.weather.hourly_open);
         }
         if mix>0.0 {
             let solar=c.faded(mix.powi(2)).scaled(209.5,128.0,0.96+0.04*mix).ghost();

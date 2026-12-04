@@ -976,19 +976,42 @@ impl App {
                         paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
                     }
                 }
-                // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）。
+                // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）；长标题自动折行显示两行。
                 let tag = crate::model::repeat_tag(item.repeat);
                 let tag_w = if tag.is_empty() { 0.0 } else { c.text_w(&tag, size::TINY, W::Regular) + 6.0 };
-                let text = c.fit(&item.text, size::BODY, W::Regular, 104.0 - tag_w);
                 let repeat_hint = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today_item { "" } else { " · 今天不用做" }) } else { String::new() };
                 r.clone().on_hover_text(format!("{}{}{}",item.text,repeat_hint,item.reminder_text().map(|d|format!("\n提醒：{d}")).unwrap_or_default()));
                 let tcol = mix(Color32::from_gray(235), Color32::from_gray(110), ct);
-                let tw = rc.text(223.0, y + 3.8, &text, size::BODY, W::Regular, tcol, H::Left);
-                if !tag.is_empty() {
-                    rc.text(223.0 + tw + 5.0, y + 3.2, &tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
-                }
-                if ct > 0.0 {
-                    c.fill(223.0, y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
+                let max_w = (104.0 - tag_w).max(36.0);
+                if c.text_w(&item.text, size::BODY, W::Regular) <= max_w {
+                    let tw = rc.text(223.0, y + 3.8, &item.text, size::BODY, W::Regular, tcol, H::Left);
+                    if !tag.is_empty() {
+                        rc.text(223.0 + tw + 5.0, y + 3.2, &tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
+                    }
+                    if ct > 0.0 {
+                        c.fill(223.0, y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
+                    }
+                } else {
+                    let mut split = item.text.len();
+                    for (idx, ch) in item.text.char_indices() {
+                        let end = idx + ch.len_utf8();
+                        if c.text_w(&item.text[..end], 9.5, W::Regular) > 104.0 {
+                            split = idx.max(ch.len_utf8());
+                            break;
+                        }
+                    }
+                    let (line1, rest) = item.text.split_at(split);
+                    let line2 = c.fit(rest.trim_start(), 9.5, W::Regular, max_w);
+                    let w1 = rc.text(223.0, y - 0.8, line1, 9.5, W::Regular, tcol, H::Left);
+                    let w2 = rc.text(223.0, y + 8.6, &line2, 9.5, W::Regular, tcol, H::Left);
+                    if !tag.is_empty() {
+                        rc.text(223.0 + w2 + 4.0, y + 8.2, &tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
+                    }
+                    if ct > 0.0 {
+                        let p = smoothstep(0.2, 1.0, ct);
+                        c.fill(223.0, y - 4.0, w1 * p, 1.0, 0.5, Color32::from_gray(110));
+                        c.fill(223.0, y + 5.4, w2 * p, 1.0, 0.5, Color32::from_gray(110));
+                    }
                 }
                 if self.todo_choosing{
                     c.text(366.0,y+3.8,"修改",size::TINY,W::Regular,theme::BLUE,H::Right);

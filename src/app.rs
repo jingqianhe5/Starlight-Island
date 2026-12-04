@@ -80,7 +80,7 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
     }
 }
 
-fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool) -> Color32 {
+fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool, alpha: u8) -> Color32 {
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
     let bloom = |cx: f32, cy: f32, rx: f32, ry: f32| {
         (-(((u - cx) / rx).powi(2) + ((v - cy) / ry).powi(2))).exp()
@@ -93,7 +93,7 @@ fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool
     let depth = if pill { 1.0 } else { 0.45 + 0.55 * expand };
     luma = 11.0 + (luma - 11.0) * depth;
     let q = |val: f32| val.round().clamp(8.0, 92.0) as u8;
-    Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 5.0), if pill { 246 } else { 255 })
+    Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 5.0), alpha)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,12 +128,12 @@ fn build_shaded_body_mesh(
     mesh
 }
 
-type ClassicBodyKey = ([u32; 9], u8);
+type ClassicBodyKey = ([u32; 9], u8, u8);
 type ClassicBodyCache = egui::cache::FrameCache<std::sync::Arc<egui::Mesh>, ClassicBodyComputer>;
 #[derive(Default)]
 struct ClassicBodyComputer;
 impl egui::cache::ComputerMut<ClassicBodyKey, std::sync::Arc<egui::Mesh>> for ClassicBodyComputer {
-    fn compute(&mut self, (bits, flags): ClassicBodyKey) -> std::sync::Arc<egui::Mesh> {
+    fn compute(&mut self, (bits, flags, alpha): ClassicBodyKey) -> std::sync::Arc<egui::Mesh> {
         let [x0, y0, x1, y1, flare, flare_h, radius, feather, expand] = bits.map(f32::from_bits);
         let pill = (flags & 1) != 0;
         let dock = match flags >> 1 {
@@ -143,12 +143,47 @@ impl egui::cache::ComputerMut<ClassicBodyKey, std::sync::Arc<egui::Mesh>> for Cl
         };
         let rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
         std::sync::Arc::new(build_shaded_body_mesh(rect, dock, pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
-            classic_surface_color(x, y, w, h, ex, pill)
+            classic_surface_color(x, y, w, h, ex, pill, alpha)
         }))
     }
 }
 pub(crate) const PAGE_NAMES: [&str; 10] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统性能"];
 pub(crate) const PAGE_SETTINGS_TABS: [usize; 10] = [1,2,3,5,4,7,11,8,12,15];
+
+/// 查询当前主显示器刷新率并归入 60/120/144/240Hz 交互帧率档位（缓存结果，零每帧开销）。
+pub fn interactive_refresh_hz() -> f64 {
+    static HZ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+            let mut dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let hz = unsafe {
+                if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
+                    dm.dmDisplayFrequency as f64
+                } else {
+                    60.0
+                }
+            };
+            if hz >= 220.0 {
+                240.0
+            } else if hz >= 140.0 {
+                144.0
+            } else if hz >= 110.0 {
+                120.0
+            } else {
+                60.0
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            60.0
+        }
+    })
+}
 
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
@@ -898,6 +933,7 @@ pub struct App {
     browser_minimal_active:bool,
     /// 毛玻璃着色量（平滑过渡，避免背景变化时闪烁）；0 表示尚未初始化。
     glass_tint:f32,
+    classic_live_blur:bool,
     pub(crate) fluid:crate::fluid::Fluid,
     pub(crate) fluid_origin:Pos2,
     fluid_art:Option<egui::TextureId>,
@@ -1077,7 +1113,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
@@ -2024,7 +2060,8 @@ impl App {
         self.dt = dt;
         if let Some(at_top)=env.browser_at_top {self.browser_at_top=at_top;}
         self.screen=env.screen;
-        if self.settings.skin.is_glass() {
+        self.classic_live_blur = self.settings.skin == model::Skin::Classic && self.settings.glass_blur && env.glass_blur;
+        if self.settings.skin.is_glass() || self.classic_live_blur {
             let target=if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
             self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
         }
@@ -2445,8 +2482,9 @@ impl App {
                 }
             }
         });
-        // 毛玻璃：窗口区域只取岛体与浮层的真实轮廓，系统模糊不会溢出到透明画布上。
-        let glass_region=(glass_skin && self.settings.glass_blur || env.opaque_surface).then(||{
+        // 毛玻璃与经典实时透底：窗口区域只取岛体与浮层的真实轮廓，系统实时模糊直接透出背后窗口。
+        let live_blur = (glass_skin || self.settings.skin == model::Skin::Classic) && self.settings.glass_blur;
+        let glass_region=(live_blur || env.opaque_surface).then(||{
             let outline=|r:Rect,flare:f32,flare_h:f32,radius:f32| if pill {GlassShape::Round(rel(r),radius.min(r.height().min(r.width())*0.5))}
                 else if side {GlassShape::Docked{rect:rel(r),dock,flare,flare_h,radius}} else {GlassShape::Notch{rect:rel(r),flare,flare_h,radius}};
             let mut shapes=vec![outline(body,flare,flare_h,radius)];
@@ -2486,8 +2524,9 @@ impl App {
             || media_playing_bar && self.island_lyrics_active()
             || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some());
         let animating=transitioning || ambient || media_playing_bar || pet_visible && self.pet.state!=PetState::Sleeping;
-        // 交互形变 60 帧，展开媒体/歌词 30 帧，小表情 20 帧，收起播放小条 12 帧，睡眠 10 帧，静态保持 1 帧。
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/60.0}else if ambient{1.0/30.0}else if media_playing_bar{1.0/12.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
+        // 交互形变随屏幕刷新率（60/120/144/240Hz），展开媒体/歌词 30 帧，小表情 20 帧，收起播放小条 12 帧，睡眠 10 帧，静态保持 1 帧。
+        let interactive_hz = interactive_refresh_hz();
+        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/interactive_hz}else if ambient{1.0/30.0}else if media_playing_bar{1.0/12.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress())} else {self.hit_rect(cx,top,self.progress())};
         if page_before!=self.page && self.open {
@@ -2772,9 +2811,19 @@ impl App {
         let dock = self.dock();
         let expand = self.progress().clamp(0.0, 1.0);
         let flags = (pill as u8) | ((dock as u8) << 1);
+        let alpha = if self.classic_live_blur {
+            let tint = if self.glass_tint > 0.0 { self.glass_tint.clamp(0.0, 1.0) } else { 0.45 };
+            let raw = (118.0 + 76.0 * tint).round().clamp(124.0, 196.0) as u8;
+            (raw / 4) * 4
+        } else if pill {
+            246
+        } else {
+            255
+        };
         let key: ClassicBodyKey = (
             [rect.min.x, rect.min.y, rect.max.x, rect.max.y, flare, flare_h, radius, feather, expand].map(f32::to_bits),
             flags,
+            alpha,
         );
         let mesh = painter.ctx().memory_mut(|memory| memory.caches.cache::<ClassicBodyCache>().get(key));
         painter.add(egui::Shape::Mesh(mesh));

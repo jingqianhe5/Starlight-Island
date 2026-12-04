@@ -876,11 +876,20 @@ impl App {
     fn performance_overview(&mut self, c: &Card, r: &Reading, t: f64) {
         let ctx = c.ui.ctx().clone();
         // ---- CPU、显卡、内存：大数字 + 读数柱 + 一分钟曲线，底部一条各自的「构成」 ----
-        let subs = [
-            r.cpu_mhz.map(|m| format!("{:.2} GHz", m / 1000.)).unwrap_or_default(),
-            r.gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
-            capacity(r.memory),
-        ];
+        let cpu_sub = {
+            let mut parts = Vec::new();
+            if let Some(m) = r.cpu_mhz { parts.push(format!("{:.2} GHz", m / 1000.)); }
+            if let Some(t) = r.cpu_temp { parts.push(format!("{t:.0}°C")); }
+            if let Some(w) = r.cpu_power { parts.push(format!("{w:.0}W")); }
+            parts.join(" · ")
+        };
+        let gpu_sub = match (r.gpu_temp, r.gpu_power) {
+            (Some(t), Some(w)) => format!("{t:.0} °C · {w:.0} W"),
+            (Some(t), None) => format!("{t:.0} °C"),
+            (None, Some(w)) => format!("{w:.0} W"),
+            (None, None) => r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", ""),
+        };
+        let subs = [cpu_sub, gpu_sub, capacity(r.memory)];
         let (parts, _) = memory_parts(r);
         let (used, total) = r.memory.unwrap_or((0, 0));
         // 核显几乎没有专用显存（几十到一两百 MB），这时总览改看共享显存。
@@ -1189,11 +1198,21 @@ impl App {
     fn performance_cpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "cpu", r.cpu, &percent(r.cpu), "占用", color);
         let user = r.cpu.zip(r.cpu_kernel).map(|(all, kernel)| (all - kernel).max(0.));
+        let freq_or_temp = match (r.cpu_mhz, r.cpu_temp) {
+            (Some(m), Some(t)) => format!("{:.2} GHz · {t:.0}°C", m / 1000.),
+            (Some(m), None) => format!("{:.2} GHz", m / 1000.),
+            (None, Some(t)) => format!("{t:.0} °C"),
+            (None, None) => "—".into(),
+        };
+        let power_or_peak = r.cpu_power.map_or_else(
+            || ("一分钟峰值", percent(self.peak(|s| s.cpu, 60.))),
+            |w| ("功耗", format!("{w:.1} W")),
+        );
         self.hero_rows(c, [
-            ("频率", r.cpu_mhz.map_or_else(|| "—".into(), |m| format!("{:.2} GHz", m / 1000.)), INK),
+            ("频率 / 温度", freq_or_temp, temperature_color(r.cpu_temp)),
             ("用户态", percent(user), INK),
             ("内核态", percent(r.cpu_kernel), INK),
-            ("一分钟峰值", percent(self.peak(|s| s.cpu, 60.)), INK),
+            (power_or_peak.0, power_or_peak.1, INK),
         ]);
         let user_peak = self.peak(|s| s.cpu, 60.).map(|p| format!("峰值 {p:.0}%")).unwrap_or_default();
         self.section(c, VIZ_Y - 7., "最近一分钟", &user_peak, FAINT);
@@ -1210,8 +1229,14 @@ impl App {
 
     fn performance_gpu(&self, c: &Card, r: &Reading, color: Color32, t: f64) {
         self.hero(c, "gpu", r.gpu, &percent(r.gpu), "占用", color);
+        let gpu_temp_power = match (r.gpu_temp, r.gpu_power) {
+            (Some(t), Some(w)) => format!("{t:.0} °C · {w:.0} W"),
+            (Some(t), None) => format!("{t:.0} °C"),
+            (None, Some(w)) => format!("{w:.0} W"),
+            (None, None) => "—".into(),
+        };
         self.hero_rows(c, [
-            ("温度", r.gpu_temp.map_or_else(|| "—".into(), |v| format!("{v:.0} °C")), temperature_color(r.gpu_temp)),
+            ("温度 / 功耗", gpu_temp_power, temperature_color(r.gpu_temp)),
             ("专用显存", r.video_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             ("共享显存", r.shared_memory.map_or_else(|| "—".into(), |(used, _)| bytes(used)), INK),
             ("一分钟峰值", percent(self.peak(|s| s.gpu, 60.)), INK),

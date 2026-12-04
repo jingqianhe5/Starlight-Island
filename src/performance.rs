@@ -202,6 +202,9 @@ pub(crate) struct Reading {
     pub memory: Option<(u64, u64)>,
     pub gpu_name: String,
     pub gpu_temp: Option<f32>,
+    pub gpu_power: Option<f32>,
+    pub cpu_temp: Option<f32>,
+    pub cpu_power: Option<f32>,
     pub video_memory: Option<(u64, u64)>,
     /// 共享显存（显卡借用的系统内存）的已用和上限；核显主要用它。
     pub shared_memory: Option<(u64, u64)>,

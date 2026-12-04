@@ -100,12 +100,14 @@ impl Sampler {
                 self.disk = Counters::open();
             }
             if let Some(counters) = &self.disk {
-                let [read, write, idle, performance, free] = counters.read();
+                let [read, write, idle, performance, free, power_mw, thermal_k] = counters.read();
                 r.memory_free = free.map(|bytes| bytes as u64);
                 r.disk = [read, write];
                 r.disk_active = idle.map(|v| (100. - v).clamp(0., 100.));
                 let max = *self.max_mhz.get_or_insert_with(max_mhz);
                 r.cpu_mhz = max.zip(performance).map(|(mhz, pct)| mhz * pct / 100.).filter(|v| *v > 0.);
+                r.cpu_power = power_mw.map(|mw| mw / 1000.).filter(|w| (0.1..500.).contains(w));
+                r.cpu_temp = thermal_k.map(|k| if k > 200. { k - 273.15 } else { k }).filter(|c| (10.0..120.0).contains(c));
             }
         } else {
             self.disk = None;
@@ -427,16 +429,16 @@ fn net_rates(prev: &Interfaces, cur: &Interfaces, secs: f64) -> [Option<f32>; 2]
     })
 }
 
-/// 同一个 PDH 查询里的四个计数器：磁盘读、写、空闲时间，处理器性能百分比（换算当前频率）。
+/// 同一个 PDH 查询里的计数器：磁盘读/写/空闲、处理器性能百分比、空闲内存、功耗与温区温度。
 struct Counters {
     query: isize,
-    counters: [isize; 5],
+    counters: [isize; 7],
 }
 impl Counters {
     fn open() -> Option<Self> {
         let mut disk = Self {
             query: 0,
-            counters: [0; 5],
+            counters: [0; 7],
         };
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut disk.query) } != 0 {
             return None;
@@ -448,15 +450,17 @@ impl Counters {
             w!("\\Processor Information(_Total)\\% Processor Performance"),
             // 真正空着的内存（空闲 + 已清零页）；可用内存减去它就是随时能让出来的备用缓存。
             w!("\\Memory\\Free & Zero Page List Bytes"),
+            w!("\\Power Meter(_Total)\\Power"),
+            w!("\\Thermal Zone Information(\\_TZ.TZ00)\\Temperature"),
         ];
         for (slot, name) in disk.counters.iter_mut().zip(names) {
             unsafe { PdhAddEnglishCounterW(disk.query, name, 0, slot) };
         }
         Some(disk)
     }
-    fn read(&self) -> [Option<f32>; 5] {
+    fn read(&self) -> [Option<f32>; 7] {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return [None; 5];
+            return [None; 7];
         }
         self.counters.map(|c| {
             let mut v = PDH_FMT_COUNTERVALUE::default();
@@ -628,8 +632,13 @@ impl Gpu {
                 pPrivateDriverData: (&raw mut perf).cast(),
                 PrivateDriverDataSize: size_of_val(&perf) as u32,
             };
-            if unsafe { D3DKMTQueryAdapterInfo(&mut q) }.is_ok() && (1..1300).contains(&perf.Temperature) {
-                r.gpu_temp = Some(perf.Temperature as f32 / 10.);
+            if unsafe { D3DKMTQueryAdapterInfo(&mut q) }.is_ok() {
+                if (1..1300).contains(&perf.Temperature) {
+                    r.gpu_temp = Some(perf.Temperature as f32 / 10.);
+                }
+                if (1..1_000_000).contains(&perf.Power) {
+                    r.gpu_power = Some(perf.Power as f32 / 1000.);
+                }
             }
         }
         true

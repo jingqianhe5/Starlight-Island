@@ -36,7 +36,8 @@ pub fn rect_overlaps(a: SampleRect, b: SampleRect) -> bool {
 }
 
 /// 分析采样带像素（BGRA）是否包含非纯色信息内容（文字、标签、图标、图案等）。
-/// 纯色背景与极平缓的单色渐变返回 `false`；检测到明显轮廓跳变或高色域起伏返回 `true`。
+/// 纯色背景、极平缓的单色渐变与单像素细分割线返回 `false`；
+/// 检测到局部 2D 笔划/图标轮廓或大面积高对比色块时返回 `true`。
 pub fn is_non_solid_strip(bgra: &[[u8; 4]], width: usize, height: usize) -> bool {
     let total = bgra.len();
     if total == 0 || width == 0 || height == 0 || width * height > total {
@@ -82,6 +83,70 @@ pub fn is_non_solid_strip(bgra: &[[u8; 4]], width: usize, height: usize) -> bool
     }
     if total_edges > 0 && sharp_edges * 100 >= total_edges * 4 && max_spread >= 24 {
         return true;
+    }
+
+    // 分块局部 2D 笔划检测：宽岛体下即使只有一个短标题、标签或小图标（占比不足全局 4%），
+    // 在其所在的 24px 局部窗口内也会同时产生明显的横/纵向锐边；而 1px 竖线或平滑渐变不会。
+    let tile_has_content = |x0: usize, x1: usize, y0: usize, y1: usize| -> bool {
+        let mut tmin = [255u8; 3];
+        let mut tmax = [0u8; 3];
+        let mut h_edges = 0usize;
+        let mut v_edges = 0usize;
+        let mut t_edges = 0usize;
+        for y in y0..y1 {
+            let row = y * width;
+            for x in x0..x1 {
+                let p = bgra[row + x];
+                for c in 0..3 {
+                    tmin[c] = tmin[c].min(p[c]);
+                    tmax[c] = tmax[c].max(p[c]);
+                }
+                if x + 1 < x1 {
+                    t_edges += 1;
+                    if step_diff(p, bgra[row + x + 1]) >= 20 {
+                        h_edges += 1;
+                    }
+                }
+                if y + 1 < y1 {
+                    t_edges += 1;
+                    if step_diff(p, bgra[row + width + x]) >= 20 {
+                        v_edges += 1;
+                    }
+                }
+            }
+        }
+        let local_spread = (0..3).map(|c| tmax[c] - tmin[c]).max().unwrap_or(0);
+        local_spread >= 24
+            && h_edges >= 4
+            && v_edges >= 4
+            && t_edges > 0
+            && (h_edges + v_edges) * 100 >= t_edges * 5
+    };
+
+    if width >= height && width > 28 {
+        let mut x0 = 0usize;
+        while x0 < width {
+            let x1 = (x0 + 24).min(width);
+            if x1 - x0 >= 8 && tile_has_content(x0, x1, 0, height) {
+                return true;
+            }
+            if x1 == width {
+                break;
+            }
+            x0 += 12;
+        }
+    } else if height > width && height > 28 {
+        let mut y0 = 0usize;
+        while y0 < height {
+            let y1 = (y0 + 24).min(height);
+            if y1 - y0 >= 8 && tile_has_content(0, width, y0, y1) {
+                return true;
+            }
+            if y1 == height {
+                break;
+            }
+            y0 += 12;
+        }
     }
 
     // 大面积色块拼接或渐变图像：以首像素作为基准统计明显偏离像素比例。
@@ -234,6 +299,36 @@ impl AvoidTrack {
 
         self.current_non_solid
     }
+
+    /// 直接透过 PrintWindow / 折叠态采到岛体正后方真实像素时的状态机：
+    /// 展开与折叠采样区域一致，不存在边缘与中心分歧，因此无需永久锁定窗口，
+    /// 只需 2 帧防抖即可灵敏收起或恢复（同一浏览器/IDE 内反复切标签也能稳定响应）。
+    pub fn step_direct(&mut self, collapsed: bool, fg: isize, any_non_solid: bool) -> bool {
+        let fg_changed = self.last_fg != 0 && self.last_fg != fg;
+        self.last_fg = fg;
+        self.guarded_perimeter = None;
+        self.locked_visible_fg = None;
+        self.settle_ticks = 0;
+        if fg_changed {
+            self.non_solid_streak = 0;
+            self.solid_streak = 0;
+        }
+
+        if any_non_solid {
+            self.solid_streak = 0;
+            self.non_solid_streak = self.non_solid_streak.saturating_add(1);
+            if collapsed || self.non_solid_streak >= 2 {
+                self.current_non_solid = true;
+            }
+        } else {
+            self.non_solid_streak = 0;
+            self.solid_streak = self.solid_streak.saturating_add(1);
+            if !collapsed || self.solid_streak >= 2 {
+                self.current_non_solid = false;
+            }
+        }
+        self.current_non_solid
+    }
 }
 
 #[cfg(windows)]
@@ -243,13 +338,27 @@ mod win {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, SRCCOPY,
     };
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TRANSPARENT,
     };
+
+    const PW_RENDERFULLCONTENT: u32 = 2;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, n_flags: u32) -> BOOL;
+    }
+
+    #[derive(Clone, Copy)]
+    struct OverlapTarget {
+        hwnd: HWND,
+        win_rect: SampleRect,
+        visible_rect: SampleRect,
+    }
 
     #[derive(Default)]
     struct Shared {
@@ -278,12 +387,36 @@ mod win {
                         let steady = if !config.paused && !config.rects.is_empty() {
                             let fg = unsafe { GetForegroundWindow().0 as isize };
                             let fg_changed = track.last_fg != 0 && track.last_fg != fg;
-                            let check_pixels = config.island_rect.w <= 0
-                                || config.island_rect.h <= 0
-                                || any_window_overlaps(config.island_rect);
-                            let (any_non_solid, sig) = if !check_pixels {
+                            let target = if config.island_rect.w > 0 && config.island_rect.h > 0 {
+                                top_overlapping_window(config.island_rect)
+                            } else {
+                                None
+                            };
+                            let (direct_behind, any_non_solid, sig) = if config.island_rect.w > 0
+                                && config.island_rect.h > 0
+                                && target.is_none()
+                            {
                                 // 岛体区域背景是桌面（没有任何非桌面应用窗口遮挡其下方），不触发避让隐藏。
-                                (false, 0)
+                                (true, false, 0)
+                            } else if let Some(hit) = target {
+                                // 无论当前是展开还是折叠，都统一优先透过 PrintWindow 读取岛体正后方同一块区域，
+                                // 彻底保证两态采样结果一致，根治 Word 搜索栏等界面“展开 PrintWindow / 折叠 BitBlt”来回乱闪。
+                                if let Some((px, w, h)) = scratch.capture_window_region(hit, config.island_rect) {
+                                    let non_solid = is_non_solid_strip(&px, w, h);
+                                    (true, non_solid, 0)
+                                } else {
+                                    let captured = scratch.capture_rects(&config.rects);
+                                    let non_solid = captured.iter().any(|(px, w, h)| is_non_solid_strip(px, *w, *h));
+                                    if config.collapsed {
+                                        (true, non_solid, 0)
+                                    } else {
+                                        let sig = {
+                                            let refs: Vec<&[[u8; 4]]> = captured.iter().map(|(px, _, _)| px.as_slice()).collect();
+                                            strip_signature(&refs)
+                                        };
+                                        (false, non_solid, sig)
+                                    }
+                                }
                             } else {
                                 let captured = scratch.capture_rects(&config.rects);
                                 let non_solid = captured.iter().any(|(px, w, h)| is_non_solid_strip(px, *w, *h));
@@ -291,19 +424,23 @@ mod win {
                                     let refs: Vec<&[[u8; 4]]> = captured.iter().map(|(px, _, _)| px.as_slice()).collect();
                                     strip_signature(&refs)
                                 };
-                                (non_solid, sig)
+                                (false, non_solid, sig)
                             };
-                            let current_non_solid = track.step(config.collapsed, fg, any_non_solid, sig);
+                            let current_non_solid = if direct_behind {
+                                track.step_direct(config.collapsed, fg, any_non_solid)
+                            } else {
+                                track.step(config.collapsed, fg, any_non_solid, sig)
+                            };
 
                             if let Ok(mut s) = state.lock() {
                                 s.non_solid = Some(current_non_solid);
                             }
-                            !fg_changed && !any_non_solid && !current_non_solid && track.settle_ticks == 0
+                            !fg_changed && !any_non_solid && !current_non_solid && track.settle_ticks == 0 && target.is_none()
                         } else {
                             true
                         };
 
-                        // 前台未切换且完全静止时降为 1 秒轮询，降低后台 GDI/窗口枚举唤醒开销。
+                        // 纯桌面静止时降为 1 秒轮询；有窗口在岛下方时保持 500ms 灵敏响应。
                         let sleep_steps = if steady { 10 } else { 5 };
                         for _ in 0..sleep_steps {
                             if flag.load(Ordering::Relaxed) {
@@ -335,11 +472,11 @@ mod win {
         }
     }
 
-    fn any_window_overlaps(island: SampleRect) -> bool {
+    fn top_overlapping_window(island: SampleRect) -> Option<OverlapTarget> {
         struct Search {
             island: SampleRect,
             self_pid: u32,
-            found: bool,
+            hit: Option<OverlapTarget>,
         }
         unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
             let search = &mut *(param.0 as *mut Search);
@@ -382,26 +519,35 @@ mod win {
             ) {
                 return BOOL(1);
             }
-            let mut rect = RECT::default();
-            if DwmGetWindowAttribute(
+            let mut ext_rect = RECT::default();
+            let mut raw_rect = RECT::default();
+            let has_raw = GetWindowRect(hwnd, &mut raw_rect).is_ok();
+            let has_ext = DwmGetWindowAttribute(
                 hwnd,
                 DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&mut rect as *mut RECT).cast(),
+                (&mut ext_rect as *mut RECT).cast(),
                 std::mem::size_of::<RECT>() as u32,
             )
-            .is_err()
-                && GetWindowRect(hwnd, &mut rect).is_err()
-            {
+            .is_ok();
+            if !has_ext && !has_raw {
                 return BOOL(1);
             }
-            let win_rect = SampleRect {
-                x: rect.left,
-                y: rect.top,
-                w: rect.right - rect.left,
-                h: rect.bottom - rect.top,
+            let vis = if has_ext { ext_rect } else { raw_rect };
+            let raw = if has_raw { raw_rect } else { ext_rect };
+            let visible_rect = SampleRect {
+                x: vis.left,
+                y: vis.top,
+                w: vis.right - vis.left,
+                h: vis.bottom - vis.top,
             };
-            if win_rect.w > 1 && win_rect.h > 1 && rect_overlaps(win_rect, search.island) {
-                search.found = true;
+            let win_rect = SampleRect {
+                x: raw.left,
+                y: raw.top,
+                w: raw.right - raw.left,
+                h: raw.bottom - raw.top,
+            };
+            if visible_rect.w > 1 && visible_rect.h > 1 && rect_overlaps(visible_rect, search.island) {
+                search.hit = Some(OverlapTarget { hwnd, win_rect, visible_rect });
                 return BOOL(0);
             }
             BOOL(1)
@@ -409,10 +555,10 @@ mod win {
         let mut search = Search {
             island,
             self_pid: unsafe { GetCurrentProcessId() },
-            found: false,
+            hit: None,
         };
         let _ = unsafe { EnumWindows(Some(visit), LPARAM((&mut search as *mut Search) as isize)) };
-        search.found
+        search.hit
     }
 
     /// 复用 GDI DC 与 DIBSection，避免每次采样反复创建销毁内核位图句柄。
@@ -511,6 +657,82 @@ mod win {
                 let _ = DeleteDC(mem_dc);
                 let _ = ReleaseDC(None, screen_dc);
                 out
+            }
+        }
+
+        /// 通过 `PrintWindow(PW_RENDERFULLCONTENT)` 直接抓取岛体正后方目标窗口的局部像素，
+        /// 仅分配 `(rel_x + overlap.w) x (rel_y + overlap.h)` 大小的可复用 DIBSection（顶部停靠约几百 KB）。
+        fn capture_window_region(
+            &mut self,
+            target: OverlapTarget,
+            island: SampleRect,
+        ) -> Option<(Vec<[u8; 4]>, usize, usize)> {
+            let left = island.x.max(target.visible_rect.x);
+            let mut top = island.y.max(target.visible_rect.y);
+            let right = island.x.saturating_add(island.w).min(target.visible_rect.x.saturating_add(target.visible_rect.w));
+            let bottom = island.y.saturating_add(island.h).min(target.visible_rect.y.saturating_add(target.visible_rect.h));
+            // 避开窗口最顶部的 1~4px 细边框/阴影线，采样岛体实际遮挡的标题栏/标签栏内容区。
+            if bottom - top >= 14 && top <= target.visible_rect.y.saturating_add(4) {
+                top = (target.visible_rect.y.saturating_add(5)).min(bottom - 8);
+            }
+            let ow = right - left;
+            let oh = bottom - top;
+            if ow < 4 || oh < 4 {
+                return None;
+            }
+            let rel_x = left - target.win_rect.x;
+            let rel_y = top - target.win_rect.y;
+            if rel_x < 0 || rel_y < 0 {
+                return None;
+            }
+            let cap_w = rel_x.saturating_add(ow);
+            let cap_h = rel_y.saturating_add(oh);
+            // 防止侧边深处停靠分配整屏大位图（>256px 高时回退到轻量的周边 BitBlt）。
+            if cap_w <= 0 || cap_h <= 0 || cap_w > 3840 || cap_h > 256 {
+                return None;
+            }
+            unsafe {
+                let screen_dc = GetDC(None);
+                if screen_dc.0.is_null() {
+                    return None;
+                }
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                if mem_dc.0.is_null() {
+                    let _ = ReleaseDC(None, screen_dc);
+                    return None;
+                }
+                let Some(bmp) = self.ensure_bitmap(screen_dc, cap_w, cap_h) else {
+                    let _ = DeleteDC(mem_dc);
+                    let _ = ReleaseDC(None, screen_dc);
+                    return None;
+                };
+                let stride = self.cap_w as usize;
+                let total_cap = stride * (self.cap_h as usize);
+                std::ptr::write_bytes(self.bits.cast::<u8>(), 0, total_cap * 4);
+                let prev = SelectObject(mem_dc, bmp);
+                let ok = PrintWindow(target.hwnd, mem_dc, PW_RENDERFULLCONTENT).as_bool();
+                let mut result = None;
+                if ok {
+                    let src = std::slice::from_raw_parts(self.bits.cast::<[u8; 4]>(), total_cap);
+                    let mut pixels = Vec::with_capacity((ow as usize) * (oh as usize));
+                    let mut any_non_zero = false;
+                    for row in 0..oh as usize {
+                        let y = (rel_y as usize) + row;
+                        let start = y * stride + (rel_x as usize);
+                        let slice = &src[start..start + (ow as usize)];
+                        if !any_non_zero && slice.iter().any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0 || p[3] != 0) {
+                            any_non_zero = true;
+                        }
+                        pixels.extend_from_slice(slice);
+                    }
+                    if any_non_zero {
+                        result = Some((pixels, ow as usize, oh as usize));
+                    }
+                }
+                SelectObject(mem_dc, prev);
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                result
             }
         }
     }
@@ -643,5 +865,42 @@ mod tests {
         assert!(track.step(true, 200, false, 0));
         assert!(!track.step(true, 200, false, 0));
         assert!(!track.step(false, 200, false, 0));
+    }
+
+    #[test]
+    fn small_text_in_wide_island_strip_triggers_non_solid() {
+        // 300x20 宽岛体背后大部分为纯色，仅中间 20px 区域有少量文字/小图标笔划：
+        // 旧版全局 4% 阈值会漏判，分块 2D 笔划检测必须稳定识别为非纯色。
+        let mut wide = vec![[246u8, 246, 246, 255]; 300 * 20];
+        for y in (5..15).step_by(2) {
+            for x in [142usize, 144, 146, 150, 152, 154] {
+                wide[y * 300 + x] = [32, 32, 32, 255];
+            }
+        }
+        assert!(is_non_solid_strip(&wide, 300, 20));
+
+        // 同样宽度下只有一条 1px 竖直分割线（无纵向笔划跳变）仍保持纯色不误触发。
+        let mut divider = vec![[246u8, 246, 246, 255]; 300 * 20];
+        for y in 0..20 {
+            divider[y * 300 + 150] = [180, 180, 180, 255];
+        }
+        assert!(!is_non_solid_strip(&divider, 300, 20));
+    }
+
+    #[test]
+    fn direct_mode_retracts_and_restores_repeatedly_within_same_window() {
+        let mut track = AvoidTrack::default();
+        let browser = 900isize;
+        for _ in 0..4 {
+            // 标签页有内容 -> 连续 2 帧后收起
+            assert!(!track.step_direct(false, browser, true));
+            assert!(track.step_direct(false, browser, true));
+            // 切回纯色空白标签页 -> 连续 2 帧后恢复显示
+            assert!(track.step_direct(true, browser, false));
+            assert!(!track.step_direct(true, browser, false));
+        }
+        // 同一窗口内反复切标签后，再次出现文字内容仍必须正常收起，绝不被永久锁死
+        assert!(!track.step_direct(false, browser, true));
+        assert!(track.step_direct(false, browser, true));
     }
 }
