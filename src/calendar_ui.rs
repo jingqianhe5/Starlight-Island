@@ -261,151 +261,140 @@ impl App {
         events
     }
 
-    pub(crate) fn page_calendar(&mut self,c:&Card,env:&Env) {
-        let accent=Color32::from_rgb(82,162,255);
-        let muted=Color32::from_rgb(142,142,150);
-        let today=NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").unwrap_or_else(|_|chrono::Local::now().date_naive());
-        let now=calendar_now(env);
-        c.fill(37.0,9.0,54.0,18.0,8.0,Color32::from_rgb(30,30,33));
-        source_icon(c,Source::Calendar(None),43.0,13.0,10.0);
-        c.centered_text(69.0,18.0,"日程",10.0,W::Semibold,theme::WHITE,H::Center);
-        if c.hit(37.0,9.0,54.0,18.0,"calendar-today").on_hover_text("回到今天").clicked(){self.select_calendar_day(today);}
-        let (add,b)=paint::capsule(c,101.0,9.0,46.0,18.0,"calendar-add-local",theme::BTN,theme::BTN_HOVER);
-        b.centered_text(124.0,18.0,"＋ 新增",9.0,W::Regular,theme::WHITE,H::Center);
-        if add.clicked(){self.open_calendar_editor(None);return;}
-        c.seg((155.0,36.0),(155.0,208.0),0.6,Color32::from_gray(38));
-        let day=self.calendar.view.day;
-        let weekday=["星期一","星期二","星期三","星期四","星期五","星期六","星期日"][day.weekday().num_days_from_monday() as usize];
-        c.text(40.0,42.0,weekday,9.0,W::Regular,accent,H::Left);
-        c.text(40.0,61.0,&format!("{}月{}日",day.month(),day.day()),14.0,W::Semibold,theme::WHITE,H::Left);
-        let month=self.calendar.view.month;
-        c.centered_text(45.0,80.0,"‹",14.0,W::Regular,muted,H::Center);
-        c.centered_text(87.0,80.0,&format!("{}年{}月",month.year(),month.month()),9.5,W::Regular,theme::GRAY,H::Center);
-        c.centered_text(129.0,80.0,"›",14.0,W::Regular,muted,H::Center);
-        for (x,next) in [(38.0,false),(122.0,true)] {
-            if c.hit(x,72.0,14.0,16.0,("calendar-month",next)).clicked(){
-                let date=if next{month.checked_add_months(chrono::Months::new(1))}else{month.checked_sub_months(chrono::Months::new(1))};
-                if let Some(date)=date{self.select_calendar_day(date);}
-            }
+    pub(crate) fn page_calendar(&mut self, c: &Card, env: &Env) {
+        let today = NaiveDate::parse_from_str(&env.today, "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Local::now().date_naive());
+        let accent = Color32::from_rgb(255, 116, 108);
+        let sky = Color32::from_rgb(106, 178, 255);
+
+        // 顶栏左侧极简「日历」胶囊
+        c.fill(37.0, 9.0, 54.0, 18.0, 8.0, Color32::from_white_alpha(20));
+        source_icon(c, Source::Calendar(None), 43.0, 13.0, 10.0);
+        c.centered_text(69.0, 18.0, "日历", 10.0, W::Semibold, theme::WHITE, H::Center);
+
+        // 居中极简台历主卡片（移除右侧日程列表与整月网格）
+        let (card_x, card_y, card_w, card_h) = (56.0, 38.0, 307.0, 166.0);
+        let cx = card_x + card_w * 0.5;
+        c.fill(card_x, card_y, card_w, card_h, 18.0, Color32::from_white_alpha(12));
+        c.stroke(card_x, card_y, card_w, card_h, 18.0, 0.9, Color32::from_white_alpha(26));
+        c.glow(cx, card_y + 78.0, 74.0, paint::alpha(sky, 0.14));
+
+        // 左上角：小巧中文月份；右上角：星期几
+        let month_name = [
+            "一月", "二月", "三月", "四月", "五月", "六月",
+            "七月", "八月", "九月", "十月", "十一月", "十二月",
+        ][(today.month().saturating_sub(1) as usize).min(11)];
+        let weekday = [
+            "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日",
+        ][today.weekday().num_days_from_monday() as usize];
+        c.text(card_x + 20.0, card_y + 24.0, month_name, 13.5, W::Semibold, accent, H::Left);
+        c.text(card_x + card_w - 20.0, card_y + 24.0, weekday, 12.0, W::Regular, Color32::from_gray(208), H::Right);
+
+        // 中央：超大号今日日期数字
+        c.centered_text(cx, card_y + 82.0, &today.day().to_string(), 84.0, W::Bold, theme::WHITE, H::Center);
+
+        // 底部：传统干支农历小字（如「丙午年十月廿七」）
+        let lunar = chinese_lunar_string(today);
+        let pill_w = (c.text_w(&lunar, 11.5, W::Regular) + 26.0).clamp(112.0, 220.0);
+        c.fill(cx - pill_w * 0.5, card_y + 132.0, pill_w, 22.0, 11.0, Color32::from_white_alpha(14));
+        c.centered_text(cx, card_y + 143.0, &lunar, 11.5, W::Regular, Color32::from_gray(222), H::Center);
+    }
+}
+
+/// 1900–2100 年公历转中国传统干支农历（格式如「丙午年十月廿七」）。
+pub(crate) fn chinese_lunar_string(date: NaiveDate) -> String {
+    const LUNAR_INFO: [u32; 201] = [
+        0x04bd8,0x04ae0,0x0a570,0x054d5,0x0d260,0x0d950,0x16554,0x056a0,0x09ad0,0x055d2,
+        0x04ae0,0x0a5b6,0x0a4d0,0x0d250,0x1d255,0x0b540,0x0d6a0,0x0ada2,0x095b0,0x14977,
+        0x04970,0x0a4b0,0x0b4b5,0x06a50,0x06d40,0x1ab54,0x02b60,0x09570,0x052f2,0x04970,
+        0x06566,0x0d4a0,0x0ea50,0x06e95,0x05ad0,0x02b60,0x186e3,0x092e0,0x1c8d7,0x0c950,
+        0x0d4a0,0x1d8a6,0x0b550,0x056a0,0x1a5b4,0x025d0,0x092d0,0x0d2b2,0x0a950,0x0b557,
+        0x06ca0,0x0b550,0x15355,0x04da0,0x0a5d0,0x14573,0x052d0,0x0a9a8,0x0e950,0x06aa0,
+        0x0aea6,0x0ab50,0x04b60,0x0aae4,0x0a570,0x05260,0x0f263,0x0d950,0x05b57,0x056a0,
+        0x096d0,0x04dd5,0x04ad0,0x0a4d0,0x0d4d4,0x0d250,0x0d558,0x0b540,0x0b5a0,0x195a6,
+        0x095b0,0x049b0,0x0a974,0x0a4b0,0x0b27a,0x06a50,0x06d40,0x0af46,0x0ab60,0x09570,
+        0x04af5,0x04970,0x064b0,0x074a3,0x0ea50,0x06b58,0x055c0,0x0ab60,0x096d5,0x092e0,
+        0x0c960,0x0d954,0x0d4a0,0x0da50,0x07552,0x056a0,0x0abb7,0x025d0,0x092d0,0x0cab5,
+        0x0a950,0x0b4a0,0x0baa4,0x0ad50,0x055d9,0x04ba0,0x0a5b0,0x15176,0x052b0,0x0a930,
+        0x07954,0x06aa0,0x0ad50,0x05b52,0x04b60,0x0a6e6,0x0a4e0,0x0d260,0x0ea65,0x0d530,
+        0x05aa0,0x076a3,0x096d0,0x04afb,0x04ad0,0x0a4d0,0x1d0b6,0x0d250,0x0d520,0x0dd45,
+        0x0b5a0,0x056d0,0x055b2,0x049b0,0x0a577,0x0a4b0,0x0aa50,0x1b255,0x06d20,0x0ada0,
+        0x14b63,0x09370,0x049f8,0x04970,0x064b0,0x168a6,0x0ea50,0x06b20,0x1a6c4,0x0aae0,
+        0x0a2e0,0x0d2e3,0x0c960,0x0d557,0x0d4a0,0x0da50,0x05d55,0x056a0,0x0a6d0,0x055d4,
+        0x052d0,0x0a9b8,0x0a950,0x0b4a0,0x0b6a6,0x0ad50,0x055a0,0x0aba4,0x0a5b0,0x052b0,
+        0x0b273,0x06930,0x07337,0x06aa0,0x0ad50,0x14b55,0x04b60,0x0a570,0x054e4,0x0d160,
+        0x0e968,0x0d520,0x0daa0,0x16aa6,0x056d0,0x04ae0,0x0a9d4,0x0a2d0,0x0d150,0x0f252,
+        0x0d520,
+    ];
+    const GAN: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+    const ZHI: [&str; 12] = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"];
+    const MONTHS: [&str; 12] = ["正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"];
+    const DAYS: [&str; 30] = [
+        "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+        "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+        "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十",
+    ];
+    let leap_month = |y: usize| (LUNAR_INFO[y - 1900] & 0xf) as usize;
+    let leap_days = |y: usize| {
+        if leap_month(y) == 0 { 0 } else if (LUNAR_INFO[y - 1900] & 0x10000) != 0 { 30 } else { 29 }
+    };
+    let month_days = |y: usize, m: usize| -> i64 {
+        if (LUNAR_INFO[y - 1900] & (0x10000 >> m)) != 0 { 30 } else { 29 }
+    };
+    let year_days = |y: usize| -> i64 {
+        let info = LUNAR_INFO[y - 1900];
+        let mut s = 348i64;
+        let mut bit = 0x8000u32;
+        while bit > 0x8 {
+            if (info & bit) != 0 { s += 1; }
+            bit >>= 1;
         }
-        for (i,label) in ["一","二","三","四","五","六","日"].iter().enumerate(){c.centered_text(34.0+i as f32*17.5,98.0,label,9.0,W::Regular,muted,H::Center);}
-        let work=self.calendar_work_events(Some(self.calendar.view.month)).into_iter().map(|(event,provider)|(event,Source::Calendar(provider)));
-        let mail=self.mail.recent.iter().filter_map(|item|item.meeting.as_ref().filter(|event|!self.mail_event_ignored(event)).map(|event|(event,Source::Mail(item.account.as_str()))));
-        let grid=calendar::month_grid(self.calendar.view.month);
-        let mut dots:std::collections::HashMap<NaiveDate,Vec<Source<'_>>>=std::collections::HashMap::new();
-        let local=self.calendar.local.iter().map(|entry|(&entry.event,Source::Local));
-        for (event,source) in work.chain(mail).chain(local) {
-            let Some((start,last))=event_days(event) else{continue;};
-            if last<grid[0] || start>grid[41]{continue;}
-            for date in grid.iter().filter(|date|start<=**date && **date<=last) {
-                dots.entry(*date).or_default().push(source);
-            }
-        }
-        let dots:std::collections::HashMap<_,_>=dots.into_iter().map(|(date,sources)|(date,marker_colors(&sources))).collect();
-        for (i,date) in grid.iter().enumerate() {
-            let x=34.0+(i%7) as f32*17.5;let y=114.0+(i/7) as f32*16.5;
-            let selected=*date==self.calendar.view.day;
-            let hit=c.hit(x-8.75,y-7.0,17.5,16.5,("calendar-day",date));
-            if selected || hit.hovered(){c.circle(x,y-0.6,6.3,if selected{accent}else{Color32::from_gray(36)});}
-            if *date==today && !selected{c.ring(x,y-0.6,6.3,0.8,accent);}
-            let color=if selected{theme::WHITE}else if date.month()!=self.calendar.view.month.month(){Color32::from_gray(82)}else{Color32::from_gray(219)};
-            c.centered_text(x,y,&date.day().to_string(),10.2,W::Regular,color,H::Center);
-            if let Some(colors)=dots.get(date){for (i,color) in colors.iter().enumerate(){c.circle(x+(i as f32-(colors.len()-1) as f32/2.0)*2.8,y+8.6,0.9,*color);}}
-            if hit.on_hover_text(date.format("%Y年%m月%d日").to_string()).clicked(){self.select_calendar_day(*date);}
-        }
-        let day=self.calendar.view.day;
-        let heading=format!("{} · {}月{}日",if day==today{"今天"}else{["周一","周二","周三","周四","周五","周六","周日"][day.weekday().num_days_from_monday() as usize]},day.month(),day.day());
-        c.text(167.0,44.0,&heading,8.8,W::Semibold,accent,H::Left);
-        let status=if self.calendar.view.loading{"同步中".to_string()}else if !self.calendar.view.error.is_empty(){"重试同步".to_string()}else if !self.calendar.view.warning.is_empty(){"部分同步".to_string()}else {let at=self.calendar.feeds.iter().map(|feed|feed.last_sync.as_str()).max().unwrap_or(&self.calendar.last_sync);if at.is_empty(){"".into()}else{format!("{} 更新",at.split_whitespace().last().unwrap_or(""))}};
-        c.text(376.0,44.0,&status,7.4,W::Regular,muted,H::Right);
-        let sync_hint=if !self.calendar.view.error.is_empty(){self.calendar.view.error.as_str()}else if !self.calendar.view.warning.is_empty(){self.calendar.view.warning.as_str()}else{"同步这个月份"};
-        if !self.calendar_configs().is_empty() && !self.calendar.view.loading && c.hit(326.0,33.0,52.0,15.0,"calendar-sync").on_hover_text(sync_hint).clicked(){self.request_calendar_month(true);}
-        let focus=self.calendar.view.focus.clone();
-        let scroll_to_focus=if c.live{std::mem::take(&mut self.calendar.view.scroll_to_focus)}else{false};
-        let mut first=self.calendar.view.first;
-        let all_events=self.calendar_entries(day);
-        let ended_count=all_events.iter().filter(|entry|has_ended(entry.event,now)).count();
-        let show_ended=self.calendar.view.show_ended;
-        let mut events:Vec<_>=all_events.into_iter().filter(|entry|show_ended || !has_ended(entry.event,now)).collect();
-        events.sort_by_key(|entry|(has_ended(entry.event,now),!entry.event.all_day,entry.event.start));
-        let mut connect=false;let mut add_local=false;let mut toggle_ended=false;
-        let featured_index=featured_index(&events,focus.as_deref(),now);
-        let remaining_count=events.len()-usize::from(featured_index.is_some());
-        let max=remaining_count.saturating_sub(4);
-        if scroll_to_focus {first=0;}
-        first=first.min(max);
-        if featured_index.is_none() {
-            let message=if self.calendar.view.loading && events.is_empty(){"正在获取日程…"}else if !self.calendar.view.error.is_empty() && events.is_empty(){"暂时无法获取日程"}else if !self.calendar.view.warning.is_empty() && events.is_empty(){"部分日程未同步"}else if ended_count>0 && events.is_empty(){"当天日程已结束"}else if events.is_empty(){"当天暂无日程"}else{"暂无待开始的定时日程"};
-            c.centered_text(271.0,76.0,message,11.0,W::Regular,theme::GRAY,H::Center);
-            if events.is_empty(){
-                let (button,b)=paint::capsule(c,214.0,93.0,70.0,20.0,"calendar-empty-add",theme::BTN,theme::BTN_HOVER);
-                b.centered_text(249.0,103.0,"＋ 添加日程",9.0,W::Regular,theme::WHITE,H::Center);
-                if button.clicked(){add_local=true;}
-                if self.calendar_configs().is_empty(){
-                    c.centered_text(326.0,103.0,"连接日历",9.0,W::Regular,muted,H::Center);
-                    if c.hit(290.0,93.0,72.0,20.0,"calendar-connect").clicked(){connect=true;}
-                }
-            }
-        }
-        if ended_count>0 {
-            c.centered_text(248.0,44.0,&format!("{} 已结束 {ended_count}",if show_ended{"-"}else{"+"}),8.0,W::Regular,muted,H::Left);
-            if c.hit(242.0,34.0,76.0,18.0,"calendar-toggle-ended").clicked(){toggle_ended=true;}
-        }
-        let mut clicked=None;let mut ignored=None;let mut edit_local=None;
-        let featured=featured_index.and_then(|i|events.get(i)).into_iter().map(|entry|(entry,true));
-        let remaining=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index).map(|(_,entry)|(entry,false)).skip(first).take(4);
-        for (i,(entry,featured)) in featured.chain(remaining).enumerate() {
-            let event=entry.event;
-            let (y,height,cy,size,mut x,icon_size)=if featured{(52.0,68.0,93.0,14.0,168.0,16.0)}else{let y=130.0+(i-usize::from(featured_index.is_some())) as f32*18.8;(y,18.8,y+8.0,10.2,204.0,13.0)};
-            let selected=focus.as_deref()==Some(entry_key(event).as_str());
-            let hit=c.hit(164.0,y,214.0,height,("calendar-event",entry_key(event)));
-            if selected || hit.hovered(){c.fill(164.0,y,214.0,height,5.0,Color32::from_gray(if selected{29}else{20}));}
-            let time=if event.all_day{"全天".to_string()}else if event_day(event)!=Some(day){"跨天".to_string()}else{chrono::DateTime::from_timestamp(event.start,0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string()};
-            if featured {
-                c.centered_text(167.0,68.0,&time,23.0,W::Semibold,theme::WHITE,H::Left);
-                let status=event_status(event,now,today);
-                let width=(c.text_w(&status,7.5,W::Semibold)+14.0).max(46.0);
-                let ended=event.end.is_some_and(|end|end<=now);
-                c.fill(366.0-width,60.0,width,14.0,7.0,if ended{theme::BTN}else{Color32::from_rgb(28,48,68)});
-                c.centered_text(366.0-width/2.0,67.0,&status,7.5,W::Semibold,if ended{muted}else{accent},H::Center);
-                if let Some(end)=event.end.and_then(|end|chrono::DateTime::from_timestamp(end,0)).map(|end|end.with_timezone(&chrono::Local)) {
-                    let label=if event.all_day {format!("截至 {}",(end-chrono::Duration::seconds(1)).format("%m-%d"))}else{format!("{} 结束",end.format(if end.date_naive()==day{"%H:%M"}else{"%m-%d %H:%M"}))};
-                    c.centered_text(168.0,110.0,&label,8.4,W::Regular,muted,H::Left);
-                }
-                c.seg((167.0,121.0),(376.0,121.0),0.6,Color32::from_gray(39));
-            }else{c.centered_text(169.0,cy,&time,8.7,W::Regular,if selected{accent}else{muted},H::Left);}
-            let sources=entry.sources.iter().map(|source|source.label()).collect::<Vec<_>>().join(" · ");
-            let mut kinds=Vec::new();
-            for source in &entry.sources {
-                let key=source.icon_key();
-                if kinds.contains(&key){continue;}
-                kinds.push(key);
-                source_icon(c,*source,x,cy-icon_size/2.0,icon_size);
-                x+=icon_size+if featured{5.0}else{2.0};
-            }
-            let can_ignore=entry.sources.iter().any(|source|matches!(source,Source::Mail(_)));
-            let is_local=entry.sources.contains(&Source::Local);
-            let title_right=if can_ignore || is_local{352.0}else{371.0};
-            c.centered_text(x+2.0,cy,&c.fit(&event.title,size,W::Semibold,title_right-x-2.0),size,W::Semibold,if has_ended(event,now){muted}else{theme::WHITE},H::Left);
-            if is_local {
-                c.centered_text(365.0,cy,"编辑",7.5,W::Regular,accent,H::Center);
-                if c.hit(354.0,cy-8.0,23.0,16.0,("calendar-edit-local",event.uid.as_str())).clicked(){edit_local=Some(event.uid.clone());}
-            }
-            if can_ignore {
-                let button=c.hit(357.0,cy-8.0,18.0,16.0,("calendar-ignore-mail",entry_key(event))).on_hover_text("忽略此邮件日程；可在邮件详情恢复");
-                paint::close(c,366.0,cy,3.0,if button.hovered(){theme::WHITE}else{muted});
-                if button.clicked(){ignored=Some(event.clone());}
-            }
-            if hit.on_hover_text(format!("{}\n{}\n{}",event.title,event.at,sources)).clicked(){clicked=Some(entry_key(event));}
-        }
-        if remaining_count>4 {c.text(376.0,208.0,&format!("列表 {}–{} / {}",first+1,(first+4).min(remaining_count),remaining_count),7.0,W::Regular,muted,H::Right);}
-        self.calendar.view.first=first;
-        if toggle_ended{self.calendar.view.show_ended=!show_ended;self.calendar.view.first=0;}
-        if let Some(key)=clicked{self.calendar.view.focus=Some(key);}
-        if let Some(uid)=edit_local{self.open_calendar_editor(Some(&uid));}
-        if add_local{self.open_calendar_editor(None);}
-        if let Some(event)=ignored{self.toggle_mail_event(&event);}
-        // 从日程窗口「连接日历」进来：直接打开设置页的添加日历弹窗。
-        if connect {self.settings_tab=8;self.calendar.form.open=true;self.calendar.form.guide_open=true;self.open_settings();}
+        s + leap_days(y)
+    };
+    let Some(base) = NaiveDate::from_ymd_opt(1900, 1, 31) else {
+        return String::new();
+    };
+    let mut offset = date.signed_duration_since(base).num_days();
+    if offset < 0 {
+        return String::new();
+    }
+    let mut y = 1900usize;
+    while y < 2100 {
+        let yd = year_days(y);
+        if offset < yd { break; }
+        offset -= yd;
+        y += 1;
+    }
+    let leap = leap_month(y);
+    let mut is_leap = false;
+    let mut m = 1usize;
+    while m <= 12 {
+        let days = if leap > 0 && m == leap + 1 && !is_leap {
+            m -= 1;
+            is_leap = true;
+            leap_days(y)
+        } else {
+            month_days(y, m)
+        };
+        if offset < days { break; }
+        offset -= days;
+        if is_leap && m == leap { is_leap = false; }
+        m += 1;
+    }
+    let d = (offset as usize).min(29);
+    let gz = format!("{}{}", GAN[(y - 4) % 10], ZHI[(y - 4) % 12]);
+    let prefix = if is_leap { "闰" } else { "" };
+    format!("{gz}年{prefix}{}月{}", MONTHS[(m - 1).min(11)], DAYS[d])
+}
+
+#[cfg(test)]
+mod lunar_tests {
+    use super::*;
+    #[test]
+    fn chinese_lunar_dates_match_known_calendar() {
+        assert_eq!(chinese_lunar_string(NaiveDate::from_ymd_opt(2025, 1, 29).unwrap()), "乙巳年正月初一");
+        assert_eq!(chinese_lunar_string(NaiveDate::from_ymd_opt(2026, 2, 17).unwrap()), "丙午年正月初一");
+        assert_eq!(chinese_lunar_string(NaiveDate::from_ymd_opt(2026, 9, 25).unwrap()), "丙午年八月十五");
+        assert_eq!(chinese_lunar_string(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()), "丙午年十月廿七");
     }
 }
