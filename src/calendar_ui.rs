@@ -268,16 +268,16 @@ impl App {
         let sky = Color32::from_rgb(106, 178, 255);
 
         // 顶栏左侧极简「日历」胶囊
-        c.fill(37.0, 9.0, 54.0, 18.0, 8.0, Color32::from_white_alpha(20));
+        c.fill(37.0, 9.0, 54.0, 18.0, 8.0, Color32::from_rgba_unmultiplied(18, 22, 30, 175));
         source_icon(c, Source::Calendar(None), 43.0, 13.0, 10.0);
         c.centered_text(69.0, 18.0, "日历", 10.0, W::Semibold, theme::WHITE, H::Center);
 
-        // 居中极简台历主卡片（移除右侧日程列表与整月网格）
+        // 居中极简台历主卡片（深色半透烟熏底，确保纯白网页/Word 背景下文字依然清晰锐利）
         let (card_x, card_y, card_w, card_h) = (56.0, 38.0, 307.0, 166.0);
         let cx = card_x + card_w * 0.5;
-        c.fill(card_x, card_y, card_w, card_h, 18.0, Color32::from_white_alpha(12));
-        c.stroke(card_x, card_y, card_w, card_h, 18.0, 0.9, Color32::from_white_alpha(26));
-        c.glow(cx, card_y + 78.0, 74.0, paint::alpha(sky, 0.14));
+        c.fill(card_x, card_y, card_w, card_h, 18.0, Color32::from_rgba_unmultiplied(15, 19, 27, 152));
+        c.stroke(card_x, card_y, card_w, card_h, 18.0, 1.0, Color32::from_white_alpha(38));
+        c.glow(cx, card_y + 78.0, 72.0, paint::alpha(sky, 0.12));
 
         // 左上角：小巧中文月份；右上角：星期几
         let month_name = [
@@ -287,17 +287,20 @@ impl App {
         let weekday = [
             "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日",
         ][today.weekday().num_days_from_monday() as usize];
-        c.text(card_x + 20.0, card_y + 24.0, month_name, 13.5, W::Semibold, accent, H::Left);
-        c.text(card_x + card_w - 20.0, card_y + 24.0, weekday, 12.0, W::Regular, Color32::from_gray(208), H::Right);
+        c.text(card_x + 20.0, card_y + 24.0, month_name, 13.5, W::Bold, accent, H::Left);
+        c.text(card_x + card_w - 20.0, card_y + 24.0, weekday, 12.5, W::Semibold, Color32::from_gray(242), H::Right);
 
-        // 中央：超大号今日日期数字
-        c.centered_text(cx, card_y + 82.0, &today.day().to_string(), 84.0, W::Bold, theme::WHITE, H::Center);
+        // 中央：超大号今日日期数字（配柔和阴影增强通透背景下的立体感与清晰度）
+        let day_text = today.day().to_string();
+        c.centered_text(cx, card_y + 84.0, &day_text, 84.0, W::Bold, Color32::from_black_alpha(95), H::Center);
+        c.centered_text(cx, card_y + 82.0, &day_text, 84.0, W::Bold, theme::WHITE, H::Center);
 
-        // 底部：传统干支农历小字（如「丙午年十月廿七」）
+        // 底部：传统干支农历小字（深色半透胶囊托底，如「丙午年十月廿七」）
         let lunar = chinese_lunar_string(today);
-        let pill_w = (c.text_w(&lunar, 11.5, W::Regular) + 26.0).clamp(112.0, 220.0);
-        c.fill(cx - pill_w * 0.5, card_y + 132.0, pill_w, 22.0, 11.0, Color32::from_white_alpha(14));
-        c.centered_text(cx, card_y + 143.0, &lunar, 11.5, W::Regular, Color32::from_gray(222), H::Center);
+        let pill_w = (c.text_w(&lunar, 11.5, W::Semibold) + 28.0).clamp(116.0, 224.0);
+        c.fill(cx - pill_w * 0.5, card_y + 132.0, pill_w, 22.0, 11.0, Color32::from_rgba_unmultiplied(10, 13, 20, 175));
+        c.stroke(cx - pill_w * 0.5, card_y + 132.0, pill_w, 22.0, 11.0, 0.8, Color32::from_white_alpha(34));
+        c.centered_text(cx, card_y + 143.0, &lunar, 11.5, W::Semibold, theme::WHITE, H::Center);
     }
 }
 
