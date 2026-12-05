@@ -1014,17 +1014,19 @@ impl App {
         let [x, y, w, h] = rect;
         let response = c.hit(x, y, w, h, ("performance-card", key)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, press) = c.hover_t(&response);
-        let r = 14.;
-        c.fill(x, y, w, h, r, mix(SURFACE, RAISED, hover * 0.85));
-        c.vgrad(x, y, w, h, r, Color32::from_white_alpha(14), alpha(color, 0.05 + 0.04 * hover));
-        let rim = mix(Color32::from_white_alpha(32), alpha(color, 0.65), hover);
+        let r = if h > 80. { 16. } else { 14. };
+        // 对齐日历卡片的深色半透烟熏风格，去掉顶部发白雾面渐变，保留细腻高光描边。
+        let base_fill = Color32::from_rgba_unmultiplied(15, 19, 27, 152);
+        let hover_fill = Color32::from_rgba_unmultiplied(22, 27, 38, 178);
+        c.fill(x, y, w, h, r, mix(base_fill, hover_fill, hover));
+        let rim = mix(Color32::from_white_alpha(36), alpha(color, 0.68), hover);
         c.stroke(x + 0.5, y + 0.5, w - 1., h - 1., r - 0.5, 1., rim);
         if hover > 0. {
-            c.glow(x + w / 2., y + h, w * 0.55, alpha(color, 0.2 * hover));
+            c.glow(x + w / 2., y + h, w * 0.55, alpha(color, 0.18 * hover));
             c.seg((x + 16., y + h - 0.8), (x + w - 16., y + h - 0.8), 1.2, alpha(color, 0.72 * hover));
         }
         if press > 0. {
-            c.fill(x, y, w, h, r, Color32::from_white_alpha((press * 12.) as u8));
+            c.fill(x, y, w, h, r, Color32::from_white_alpha((press * 10.) as u8));
         }
         if response.clicked() {
             self.performance.view = Some(view);

@@ -90,10 +90,17 @@ fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool
     let b_tl = bloom(0.22, 0.12, 0.42, 0.38);
     let core = bloom(0.48, 0.24, 0.28, 0.30);
     let mut luma = 11.0 + 6.0 * v.powf(1.3) + 56.0 * b_bl + 44.0 * b_r + 18.0 * b_tl - 4.0 * core;
-    let depth = if pill { 1.0 } else { 0.45 + 0.55 * expand };
-    luma = 11.0 + (luma - 11.0) * depth;
+    // 实时透底模式下收敛灰白雾面高光，让背后真实窗口色彩更干净通透、不发白。
+    let depth = if alpha < 220 {
+        0.26
+    } else if pill {
+        1.0
+    } else {
+        0.45 + 0.55 * expand
+    };
+    luma = 10.0 + (luma - 10.0) * depth;
     let q = |val: f32| val.round().clamp(8.0, 92.0) as u8;
-    Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 5.0), alpha)
+    Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 4.5), alpha)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2036,7 +2043,7 @@ impl App {
 
     pub(crate) fn expanded_height(&self)->f32 {
         match self.page {
-            PERFORMANCE_PAGE => if self.performance.view.is_some() { crate::performance_ui::PAGE_H } else { crate::performance_ui::OVERVIEW_H },
+            PERFORMANCE_PAGE => if self.performance.view.unwrap_or(self.settings.performance_view) != crate::performance::View::Overview { crate::performance_ui::PAGE_H } else { crate::performance_ui::OVERVIEW_H },
             CALENDAR_PAGE => CALENDAR_H,
             WEATHER_PAGE => WEATHER_H,
             TODO_PAGE if self.uses_todo_preview() => self.todo_preview_height(),
@@ -2131,7 +2138,8 @@ impl App {
         let performance_open=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
         let performance_need=if performance_open {
             // 总览页已移除底部进程榜，仅在点击进入单项详情页时才枚举进程排行与图标，降低运行压力。
-            crate::performance::Need::for_detail(self.performance.view.is_some())
+            let in_detail = self.performance.view.unwrap_or(self.settings.performance_view) != crate::performance::View::Overview;
+            crate::performance::Need::for_detail(in_detail)
         } else {
             crate::performance::Need::for_ui(self.settings.performance_bar,self.settings.performance_metrics,false)
         };
