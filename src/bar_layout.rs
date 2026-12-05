@@ -114,6 +114,83 @@ impl Layout {
         self.width += extra;
         self.width / 2.0 - 16.0 - width / 2.0
     }
+    /// 始终将时间（CLOCK）固定在常驻胶囊的正中央（x = 0.0），
+    /// 其余可见图标按原有顺序均衡分配到时间两侧，并对称扩展总宽以保持居中视觉。
+    pub fn center_clock_with_tail(&mut self, tail_width: Option<f32>) -> Option<f32> {
+        let Some(_) = self.x.get(CLOCK).copied().flatten() else {
+            return tail_width.map(|w| self.add_tail_slot(w));
+        };
+        let mut items: Vec<(Option<usize>, f32, f32)> = self
+            .x
+            .iter()
+            .enumerate()
+            .filter_map(|(i, x)| {
+                if i == CLOCK {
+                    None
+                } else {
+                    x.map(|pos| (Some(i), pos, self.widths[i]))
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some(tw) = tail_width {
+            items.push((None, f32::INFINITY, tw));
+        }
+
+        let gap = 12.0f32;
+        let span_of = |slice: &[(Option<usize>, f32, f32)]| -> f32 {
+            if slice.is_empty() {
+                0.0
+            } else {
+                slice.iter().map(|(_, _, w)| *w).sum::<f32>() + gap * (slice.len() as f32)
+            }
+        };
+
+        // 寻找使左右两侧总宽度最均衡的切分点，保持各图标相对顺序不变。
+        let mut best_k = 0usize;
+        let mut best_diff = f32::INFINITY;
+        for k in 0..=items.len() {
+            let lw = span_of(&items[..k]);
+            let rw = span_of(&items[k..]);
+            let diff = (lw - rw).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                best_k = k;
+            }
+        }
+
+        let clock_half = self.widths[CLOCK] * 0.5;
+        self.x[CLOCK] = Some(0.0);
+        let mut tail_x = None;
+
+        // 左侧组：从时间左缘向左依次排布（items[best_k - 1] 最靠近时间左侧）。
+        let mut cursor = -clock_half - gap;
+        for &(slot, _, w) in items[..best_k].iter().rev() {
+            let cx = cursor - w * 0.5;
+            match slot {
+                Some(idx) => self.x[idx] = Some(cx),
+                None => tail_x = Some(cx),
+            }
+            cursor -= w + gap;
+        }
+        let left_extent = if best_k == 0 { clock_half } else { -(cursor + gap) };
+
+        // 右侧组：从时间右缘向右依次排布（items[best_k] 最靠近时间右侧）。
+        let mut cursor = clock_half + gap;
+        for &(slot, _, w) in &items[best_k..] {
+            let cx = cursor + w * 0.5;
+            match slot {
+                Some(idx) => self.x[idx] = Some(cx),
+                None => tail_x = Some(cx),
+            }
+            cursor += w + gap;
+        }
+        let right_extent = if best_k == items.len() { clock_half } else { cursor - gap };
+
+        let half = left_extent.max(right_extent) + 16.0;
+        self.width = (half * 2.0).max(96.0);
+        tail_x
+    }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
     /// 把某个槽加宽 extra：其余槽对称让位并记入总宽。点数文字、时段时钟、天气温度共用。
     pub fn widen(&mut self,slot:usize,extra:f32){

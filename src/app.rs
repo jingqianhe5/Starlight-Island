@@ -2140,11 +2140,8 @@ impl App {
         if self.settings.clock_seconds { layout.widen_clock(24.0); }
         if let Some(extra)=self.weather_pill_extra(&ctx){ layout.widen(bar::WEATHER,extra); }
         if !self.settings.show_clock {layout.hide_clock();}
-        self.dnd_slot_x = if self.settings.dnd && !self.side() && !self.compact_notices() {
-            Some(layout.add_tail_slot(16.0))
-        } else {
-            None
-        };
+        let dnd_active = self.settings.dnd && !self.side() && !self.compact_notices();
+        self.dnd_slot_x = layout.center_clock_with_tail(dnd_active.then_some(16.0));
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
