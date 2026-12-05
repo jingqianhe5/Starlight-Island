@@ -121,11 +121,6 @@ impl crate::app::App {
                 self.settings.visible_pages[1] = focus_on;
                 changed = true;
             }
-            let mut quota_on = self.settings.visible_pages[6];
-            if ui.checkbox(&mut quota_on, "AI 额度").changed() {
-                self.settings.visible_pages[6] = quota_on;
-                changed = true;
-            }
         });
         if changed {
             if !self.settings.visible_pages.iter().any(|&v| v) {

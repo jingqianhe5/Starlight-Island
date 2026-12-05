@@ -624,7 +624,9 @@ impl eframe::App for Shell {
                 { true }
             };
             let (active,config)=(self.app.quota_active(),self.app.quota_config());
-            if !self.quota_sig.as_ref().is_some_and(|known|quota_sig_matches(known,active,config)) || (online && self.quota_at.ready(Duration::from_secs(180))){
+            if !active {
+                self.quota_sig = Some(quota_sig(false, config));
+            } else if !self.quota_sig.as_ref().is_some_and(|known|quota_sig_matches(known,active,config)) || (online && self.quota_at.ready(Duration::from_secs(180))){
                 let sig=quota_sig(active,config);
                 let mut accounts:Vec<_>=sig.1.iter().filter(|a|sig.0 && a.enabled).cloned().collect();
                 if !online {
@@ -795,13 +797,7 @@ impl eframe::App for Shell {
                 Cmd::QuotaChooseFile=>{
                     #[cfg(windows)] match daozai::system::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
                 },
-                Cmd::QuotaRefresh=>{
-                    if self.quota_at.ready(Duration::from_secs(15)) {
-                        let (active,config)=(self.app.quota_active(),self.app.quota_config());let accounts:Vec<_>=config.accounts.iter().filter(|a|active && a.enabled).cloned().collect();
-                        if self.quota.refresh_manual(accounts.clone()){self.app.quota_pending(&accounts);self.quota_at=PollClock::now();}
-                    }else{self.app.say("请稍后再刷新");}
-                },
-                Cmd::QuotaConnected=>{self.quota.clear_cooldowns();self.quota_sig=None;},
+                Cmd::QuotaRefresh | Cmd::QuotaConnected => {},
                 Cmd::ToggleAutostart=>{
                     #[cfg(windows)] {let want=!self.autostart;match daozai::tray::set_autostart(want){Ok(())=>self.autostart=want,Err(e)=>self.app.say(e)}}
                 },

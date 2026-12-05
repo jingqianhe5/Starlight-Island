@@ -1025,7 +1025,9 @@ impl App {
             s.visuals.text_cursor.stroke = egui::Stroke::new(1.5_f32, theme::BLUE);
             s.visuals.selection.bg_fill = theme::alpha_blue(0.45);
         });
-        let settings = model::Settings::load();
+        let mut settings = model::Settings::load();
+        // 星芒之岛已永久移除 AI 额度功能（不再展示也不再触发账号登录/轮询）。
+        settings.visible_pages[QUOTA_PAGE] = false;
         let clipboard_on = settings.clipboard_history;
         let (bw, bh) = if settings.minimal { (BAR_W_MIN, BAR_H_MIN) } else { (BAR_W, BAR_H) };
         let focus_seconds=settings.focus_minutes as f32*60.0;
@@ -1740,14 +1742,14 @@ impl App {
 
     // ---------- 功能模块：页面开关即模块开关，关闭后页面隐藏、后台同步和提醒一并停止 ----------
 
-    /// 模块是否开启（与「页面管理」里的页面开关一致）。
-    pub fn module_on(&self,page:usize)->bool {self.settings.visible_pages.get(page).copied().unwrap_or(false)}
+    /// 模块是否开启（与「页面管理」里的页面开关一致；AI 额度已永久移除）。
+    pub fn module_on(&self,page:usize)->bool {page != QUOTA_PAGE && self.settings.visible_pages.get(page).copied().unwrap_or(false)}
     /// 收信线程是否应运行：邮箱模块开启且打开了「新邮件提醒」。
     pub fn mail_active(&self)->bool {self.module_on(MAIL_PAGE) && self.settings.mail_enabled}
     /// 剪贴板监听是否应运行：置物架模块开启且打开了「记录剪贴板」。
     pub fn clipboard_active(&self)->bool {self.module_on(SHELF_PAGE) && self.settings.clipboard_history}
-    /// 额度查询是否应运行：AI 额度模块开启且打开了「开启 AI 额度」。
-    pub fn quota_active(&self)->bool {self.module_on(QUOTA_PAGE) && self.quota.config.enabled}
+    /// AI 额度功能已永久移除，永远不运行后台查询或账号登录。
+    pub fn quota_active(&self)->bool {false}
     /// 旧版设置页里「新邮件提醒」「开启 AI 额度」与页面管理的模块开关是两层开关。
     /// 合并后只保留模块开关：旧的内部开关关着时，迁移为模块关闭，内部开关恢复为开。
     /// 只剩这一个页面、模块关不掉时保持原样，不改变已有行为。
@@ -1757,14 +1759,18 @@ impl App {
             self.set_page_visible(MAIL_PAGE,false);
             if !self.settings.visible_pages[MAIL_PAGE] {self.settings.mail_enabled=true;settings_changed=true;}
         }
-        if !self.quota.config.enabled {
-            self.set_page_visible(QUOTA_PAGE,false);
-            if !self.settings.visible_pages[QUOTA_PAGE] {self.quota.config.enabled=true;self.quota.config.save();settings_changed=true;}
+        if self.settings.visible_pages[QUOTA_PAGE] {
+            self.settings.visible_pages[QUOTA_PAGE] = false;
+            settings_changed = true;
         }
         if settings_changed {self.settings.save();}
     }
 
     pub(crate) fn set_page_visible(&mut self,page:usize,visible:bool) {
+        if page == QUOTA_PAGE {
+            self.settings.visible_pages[QUOTA_PAGE] = false;
+            return;
+        }
         if !visible && self.settings.visible_pages.iter().filter(|enabled|**enabled).count()==1
             && self.settings.visible_pages[page] { return; }
         self.settings.visible_pages[page]=visible;
