@@ -114,13 +114,13 @@ impl Layout {
         self.width += extra;
         self.width / 2.0 - 16.0 - width / 2.0
     }
-    /// 始终将时间（CLOCK）固定在常驻胶囊的正中央（x = 0.0），
-    /// 其余可见图标按原有顺序均衡分配到时间两侧，并对称扩展总宽以保持居中视觉。
+    /// 动态相对居中布局：将其他可见图标按宽度优先均衡分配到时间两侧，
+    /// 整体紧凑排布（左右统一留白 16px，绝不产生单侧大块空白），让时间自然落在视觉中心附近。
     pub fn center_clock_with_tail(&mut self, tail_width: Option<f32>) -> Option<f32> {
         let Some(_) = self.x.get(CLOCK).copied().flatten() else {
             return tail_width.map(|w| self.add_tail_slot(w));
         };
-        let mut items: Vec<(Option<usize>, f32, f32)> = self
+        let mut items: Vec<(Option<usize>, f32, f32, usize)> = self
             .x
             .iter()
             .enumerate()
@@ -128,67 +128,66 @@ impl Layout {
                 if i == CLOCK {
                     None
                 } else {
-                    x.map(|pos| (Some(i), pos, self.widths[i]))
+                    x.map(|pos| (Some(i), pos, self.widths[i], 0usize))
                 }
             })
             .collect();
         items.sort_by(|a, b| a.1.total_cmp(&b.1));
         if let Some(tw) = tail_width {
-            items.push((None, f32::INFINITY, tw));
+            items.push((None, f32::INFINITY, tw, 0));
+        }
+        for (ord, item) in items.iter_mut().enumerate() {
+            item.3 = ord;
         }
 
+        // 按宽度从大到小贪心分配到当前更窄的一侧，新增图标自动向两边均衡展开。
+        let mut by_width: Vec<usize> = (0..items.len()).collect();
+        by_width.sort_by(|&a, &b| items[b].2.total_cmp(&items[a].2).then_with(|| a.cmp(&b)));
         let gap = 12.0f32;
-        let span_of = |slice: &[(Option<usize>, f32, f32)]| -> f32 {
-            if slice.is_empty() {
-                0.0
+        let mut left_idx = Vec::new();
+        let mut right_idx = Vec::new();
+        let (mut left_w, mut right_w) = (0.0f32, 0.0f32);
+        for idx in by_width {
+            let w = items[idx].2;
+            let add_l = if left_idx.is_empty() { w } else { w + gap };
+            let add_r = if right_idx.is_empty() { w } else { w + gap };
+            if left_w <= right_w {
+                left_idx.push(idx);
+                left_w += add_l;
             } else {
-                slice.iter().map(|(_, _, w)| *w).sum::<f32>() + gap * (slice.len() as f32)
-            }
-        };
-
-        // 寻找使左右两侧总宽度最均衡的切分点，保持各图标相对顺序不变。
-        let mut best_k = 0usize;
-        let mut best_diff = f32::INFINITY;
-        for k in 0..=items.len() {
-            let lw = span_of(&items[..k]);
-            let rw = span_of(&items[k..]);
-            let diff = (lw - rw).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best_k = k;
+                right_idx.push(idx);
+                right_w += add_r;
             }
         }
+        left_idx.sort_by_key(|&i| items[i].3);
+        right_idx.sort_by_key(|&i| items[i].3);
 
-        let clock_half = self.widths[CLOCK] * 0.5;
-        self.x[CLOCK] = Some(0.0);
-        let mut tail_x = None;
-
-        // 左侧组：从时间左缘向左依次排布（items[best_k - 1] 最靠近时间左侧）。
-        let mut cursor = -clock_half - gap;
-        for &(slot, _, w) in items[..best_k].iter().rev() {
-            let cx = cursor - w * 0.5;
-            match slot {
-                Some(idx) => self.x[idx] = Some(cx),
-                None => tail_x = Some(cx),
-            }
-            cursor -= w + gap;
+        // 紧凑从左到右排布：左组 -> 时间 -> 右组，左右两侧对称留白 16px，不强塞空隙。
+        let mut sequence: Vec<(Option<usize>, f32)> = Vec::with_capacity(items.len() + 1);
+        for i in left_idx {
+            sequence.push((items[i].0, items[i].2));
         }
-        let left_extent = if best_k == 0 { clock_half } else { -(cursor + gap) };
+        sequence.push((Some(CLOCK), self.widths[CLOCK]));
+        for i in right_idx {
+            sequence.push((items[i].0, items[i].2));
+        }
 
-        // 右侧组：从时间右缘向右依次排布（items[best_k] 最靠近时间右侧）。
-        let mut cursor = clock_half + gap;
-        for &(slot, _, w) in &items[best_k..] {
-            let cx = cursor + w * 0.5;
-            match slot {
-                Some(idx) => self.x[idx] = Some(cx),
-                None => tail_x = Some(cx),
-            }
+        let mut cursor = 16.0f32;
+        let mut placed: Vec<(Option<usize>, f32)> = Vec::with_capacity(sequence.len());
+        for (slot, w) in sequence {
+            placed.push((slot, cursor + w * 0.5));
             cursor += w + gap;
         }
-        let right_extent = if best_k == items.len() { clock_half } else { cursor - gap };
-
-        let half = left_extent.max(right_extent) + 16.0;
-        self.width = (half * 2.0).max(96.0);
+        let width = (cursor - gap + 16.0).max(96.0);
+        let shift = width * 0.5;
+        let mut tail_x = None;
+        for (slot, x) in placed {
+            match slot {
+                Some(idx) => self.x[idx] = Some(x - shift),
+                None => tail_x = Some(x - shift),
+            }
+        }
+        self.width = width;
         tail_x
     }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
