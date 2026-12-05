@@ -20,28 +20,29 @@ const GPU: Color32 = Color32::from_rgb(171, 156, 245);
 const RAM: Color32 = Color32::from_rgb(233, 189, 117);
 const NET: Color32 = Color32::from_rgb(110, 178, 250);
 const DISK: Color32 = Color32::from_rgb(240, 146, 170);
-const INK: Color32 = Color32::from_rgb(236, 240, 244);
-const MUTED: Color32 = Color32::from_rgb(150, 158, 168);
-const FAINT: Color32 = Color32::from_rgb(98, 104, 114);
-const GRID: Color32 = Color32::from_rgb(44, 48, 55);
-const SURFACE: Color32 = Color32::from_rgb(24, 26, 30);
-const RAISED: Color32 = Color32::from_rgb(36, 39, 45);
+const INK: Color32 = Color32::from_rgb(242, 245, 249);
+const MUTED: Color32 = Color32::from_rgb(184, 192, 202);
+const FAINT: Color32 = Color32::from_rgb(138, 146, 158);
+const GRID: Color32 = Color32::from_rgba_premultiplied(24, 24, 24, 24);
+const SURFACE: Color32 = Color32::from_rgba_premultiplied(9, 11, 16, 148);
+const RAISED: Color32 = Color32::from_rgba_premultiplied(19, 23, 31, 182);
 const HOT: Color32 = Color32::from_rgb(255, 128, 102);
 const KERNEL: Color32 = Color32::from_rgb(246, 138, 108);
 const COLORS: [Color32; 3] = [CPU_COLOR, GPU, RAM];
 const LETTERS: [&str; 3] = ["C", "G", "M"];
 
-/// 展开页高度：总览要像一块小屏，比其它页高。
+/// 展开页高度：总览去除底部进程榜后保持紧凑优雅，进入单项硬件详情时再展开至完整高度。
+pub(crate) const OVERVIEW_H: f32 = 248.0;
 pub(crate) const PAGE_H: f32 = 360.0;
 /// 正文左右边界（导航箭头之间）。
 const LEFT: f32 = 37.0;
 const RIGHT: f32 = 381.0;
-// 总览：三张硬件卡、两张吞吐卡、一张程序排行
-const CARD_GAP: f32 = 7.0;
-const TOP_Y: f32 = 36.0;
-const TOP_H: f32 = 134.0;
+// 总览：三张硬件卡、两张吞吐卡
+const CARD_GAP: f32 = 8.0;
+const TOP_Y: f32 = 38.0;
+const TOP_H: f32 = 136.0;
 const IO_Y: f32 = TOP_Y + TOP_H + CARD_GAP;
-const IO_H: f32 = 46.0;
+const IO_H: f32 = 48.0;
 const APP_Y: f32 = IO_Y + IO_H + CARD_GAP;
 const APP_H: f32 = 114.0;
 /// 总览底部的程序表。
@@ -965,8 +966,6 @@ impl App {
                 c.text(left + lw + 5., y + 36., &speed(values[k]), 11., W::Bold, if values[k].is_some() { INK } else { FAINT }, H::Left);
             }
         }
-        // ---- 程序：左右两栏，一栏看谁最占 CPU、一栏看谁最占内存，各自只有一个读数 ----
-        self.programs_table(c, r);
     }
 
     /// 总览底部的程序区：「CPU 最高」和「内存最多」并排，每栏前四名。
@@ -1015,15 +1014,17 @@ impl App {
         let [x, y, w, h] = rect;
         let response = c.hit(x, y, w, h, ("performance-card", key)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, press) = c.hover_t(&response);
-        c.fill(x, y, w, h, 11., mix(SURFACE, RAISED, hover * 0.8));
-        c.vgrad(x, y, w, h, 11., alpha(color, 0.), alpha(color, 0.035 + 0.03 * hover));
-        c.stroke(x + 0.5, y + 0.5, w - 1., h - 1., 10.5, 1., alpha(color, 0.12 + 0.45 * hover));
+        let r = 14.;
+        c.fill(x, y, w, h, r, mix(SURFACE, RAISED, hover * 0.85));
+        c.vgrad(x, y, w, h, r, Color32::from_white_alpha(14), alpha(color, 0.05 + 0.04 * hover));
+        let rim = mix(Color32::from_white_alpha(32), alpha(color, 0.65), hover);
+        c.stroke(x + 0.5, y + 0.5, w - 1., h - 1., r - 0.5, 1., rim);
         if hover > 0. {
-            c.glow(x + w / 2., y + h, w * 0.55, alpha(color, 0.18 * hover));
-            c.seg((x + 14., y + h - 0.8), (x + w - 14., y + h - 0.8), 1.2, alpha(color, 0.7 * hover));
+            c.glow(x + w / 2., y + h, w * 0.55, alpha(color, 0.2 * hover));
+            c.seg((x + 16., y + h - 0.8), (x + w - 16., y + h - 0.8), 1.2, alpha(color, 0.72 * hover));
         }
         if press > 0. {
-            c.fill(x, y, w, h, 11., Color32::from_white_alpha((press * 10.) as u8));
+            c.fill(x, y, w, h, r, Color32::from_white_alpha((press * 12.) as u8));
         }
         if response.clicked() {
             self.performance.view = Some(view);

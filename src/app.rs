@@ -2036,7 +2036,7 @@ impl App {
 
     pub(crate) fn expanded_height(&self)->f32 {
         match self.page {
-            PERFORMANCE_PAGE => crate::performance_ui::PAGE_H,
+            PERFORMANCE_PAGE => if self.performance.view.is_some() { crate::performance_ui::PAGE_H } else { crate::performance_ui::OVERVIEW_H },
             CALENDAR_PAGE => CALENDAR_H,
             WEATHER_PAGE => WEATHER_H,
             TODO_PAGE if self.uses_todo_preview() => self.todo_preview_height(),
@@ -2128,8 +2128,13 @@ impl App {
         let performance_bar=self.performance_on_bar();
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
             (if self.open {self.page==PERFORMANCE_PAGE} else {performance_bar && self.notice.is_none() && !self.island_lyrics_active()});
-        let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
-        let performance_need=crate::performance::Need::for_ui(self.settings.performance_bar,self.settings.performance_metrics,performance_detail);
+        let performance_open=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
+        let performance_need=if performance_open {
+            // 总览页已移除底部进程榜，仅在点击进入单项详情页时才枚举进程排行与图标，降低运行压力。
+            crate::performance::Need::for_detail(self.performance.view.is_some())
+        } else {
+            crate::performance::Need::for_ui(self.settings.performance_bar,self.settings.performance_metrics,false)
+        };
         self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_need,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}

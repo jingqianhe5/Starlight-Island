@@ -9393,12 +9393,12 @@ fn performance_overview_bottom_program_table_is_not_clipped() {
     let panel = h.app.island_rect(win, PW, h.app.expanded_height());
     assert!(h.region.bottom() >= panel.bottom(), "系统性能展开后窗口裁剪区域底边 {:?} 必须包住面板底边 {:?}", h.region.bottom(), panel.bottom());
     assert!(h.hit.bottom() >= panel.bottom(), "系统性能展开后命中区域底边 {:?} 必须包住面板底边 {:?}", h.hit.bottom(), panel.bottom());
-
-    let (cpu4, cpu4_clip) = h.shapes.iter().find_map(|s| match &s.shape {
-        egui::Shape::Text(t) if t.galley.text() == "ProcCPU4" => Some((t.visual_bounding_rect(), s.clip_rect)),
+    assert!(!h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "CPU 最高")), "精简总览页不应再显示底部 CPU 最高进程榜");
+    let (disk, disk_clip) = h.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "磁盘" => Some((t.visual_bounding_rect(), s.clip_rect)),
         _ => None,
-    }).expect("未找到性能页底部第 4 行进程：ProcCPU4");
-    assert!(cpu4.bottom() > 300.0 && cpu4_clip.bottom() >= cpu4.bottom(), "程序排行第 4 行不能被底部裁切：text={cpu4:?}, clip={cpu4_clip:?}");
+    }).expect("未找到性能页磁盘卡");
+    assert!(disk_clip.bottom() >= disk.bottom(), "磁盘卡不能被底部裁切：text={disk:?}, clip={disk_clip:?}");
 
     let dot_y = panel.top() + h.app.expanded_height() - 7.2;
     let has_bottom_dots = h.shapes.iter().any(|s| match &s.shape {
