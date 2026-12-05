@@ -2816,7 +2816,7 @@ impl App {
         let flags = (pill as u8) | ((dock as u8) << 1);
         let alpha = if self.classic_live_blur {
             let tint = if self.glass_tint > 0.0 { self.glass_tint.clamp(0.0, 1.0) } else { 0.45 };
-            let raw = (118.0 + 76.0 * tint).round().clamp(124.0, 196.0) as u8;
+            let raw = (72.0 + 76.0 * tint).round().clamp(76.0, 148.0) as u8;
             (raw / 4) * 4
         } else if pill {
             246
