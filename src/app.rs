@@ -880,6 +880,8 @@ pub struct App {
     // 置物架
     pub(crate) shelf_scroll: Spring,
     pub(crate) shelf_first: usize,
+    pub(crate) clip_scroll: Spring,
+    pub(crate) todo_scroll: Spring,
     pub(crate) shelf_menu_rect: Option<Rect>,
     pub(crate) shelf_x: HashMap<PathBuf, Spring>,
     pub(crate) shelf_born: HashMap<PathBuf, f64>,
@@ -1083,8 +1085,10 @@ impl App {
             drag_hot: false,
             drag_a: 0.0,
             drag_saved: None,
-            shelf_scroll: Spring::new(0.0, 300.0, 0.9),
+            shelf_scroll: Spring::from_response(0.0, 0.24, 0.86),
             shelf_first: 0,
+            clip_scroll: Spring::from_response(0.0, 0.22, 0.88),
+            todo_scroll: Spring::from_response(0.0, 0.22, 0.88),
             shelf_menu_rect: None,
             shelf_x: HashMap::new(),
             shelf_born: HashMap::new(),
@@ -2543,7 +2547,8 @@ impl App {
             || self.drag_hot
             || (self.pet_a > 0.001 && self.pet_a < 0.999)
             || !self.resident.settled()
-            || self.open && self.page==3 && self.shelf_x.values().any(|s| !s.settled(68.0))
+            || self.open && self.page==3 && (self.shelf_x.values().any(|s| !s.settled(68.0)) || !self.clip_scroll.settled(1.0))
+            || self.open && self.page==4 && !self.todo_scroll.settled(1.0)
             || self.open && self.page==2 && (!self.water_ring.settled(1.0) || !self.sit_view_t.settled(1.0) || !self.sit_t.settled(1.0))
             || self.toast.is_some()
             || self.t < self.notification_bell_until && self.t-self.notification_bell_at < 0.95
@@ -2705,14 +2710,17 @@ impl App {
             self.messenger_scroll-=delta*0.5;
         }
         self.messenger_scroll=self.messenger_scroll.clamp(0.0,max_scroll);
+        let smooth_scroll=c.spring_value(egui::Id::new("messenger-scroll"),self.messenger_scroll,0.22,0.88,16.0);
         let c=c.faded(self.messenger_appear());
         let inner=c.clipped(0.0,2.0,UNREAD_W,height-4.0);
         let x=UNREAD_W/2.0;
         for i in 0..self.pending_messengers.len() {
             let u=self.pending_messengers[i];
-            let cy=2.0+slot*(i as f32+0.5)-self.messenger_scroll;
+            let cy=2.0+slot*(i as f32+0.5)-smooth_scroll;
             if cy< -slot || cy>height+slot {continue;}
-            let scale=u.source.adapter().icon_scale;
+            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i));
+            let press_k=inner.press_scale(&button,0.06,0.12);
+            let scale=u.source.adapter().icon_scale*press_k;
             crate::extras::messenger_icon(&inner.scaled(x,cy,scale),x,cy,u.source);
             inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,72,72));
             let tag=self.unread_tag(i).map(|tag|tag.to_string()).or_else(||(u.unidentified()).then(||"?".to_string()));
@@ -2722,22 +2730,23 @@ impl App {
             }
             let name=if u.unidentified(){format!("{} · 账号未确认",u.source.name())}
                 else{match self.unread_tag(i){Some(n)=>format!("{} · 账号 {n}",u.source.name()),None=>u.source.name().to_string()}};
-            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(format!("查看{name}"));
+            let button=button.on_hover_text(format!("查看{name}"));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
         }
         for (i,kind) in self.health_badges().into_iter().enumerate() {
-            let cy=2.0+slot*((self.pending_messengers.len()+i) as f32+0.5)-self.messenger_scroll;
+            let cy=2.0+slot*((self.pending_messengers.len()+i) as f32+0.5)-smooth_scroll;
             if cy< -slot || cy>height+slot {continue;}
-            kind.icon(&inner,x,cy,0.8);
-            inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,59,48));
             let button=crate::quota_ui::bar_tooltip(inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,kind.id().to_string()),format!("{} · 点击确认，重新计时",kind.label()));
+            let press_k=inner.press_scale(&button,0.06,0.12);
+            kind.icon(&inner.scaled(x,cy,press_k),x,cy,0.8);
+            inner.circle(x+10.0,cy-9.0,2.6,Color32::from_rgb(255,59,48));
             if button.clicked(){self.confirm_health_reminder(kind);}
         }
         if max_scroll>0.0 {
             // 还有没露出的图标：上下边缘各一条淡淡的指示。
             let ink=paint::alpha(theme::WHITE,0.35);
-            if self.messenger_scroll>0.5 {c.fill(x-6.0,4.0,12.0,2.0,1.0,ink);}
-            if self.messenger_scroll<max_scroll-0.5 {c.fill(x-6.0,height-6.0,12.0,2.0,1.0,ink);}
+            if smooth_scroll>0.5 {c.fill(x-6.0,4.0,12.0,2.0,1.0,ink);}
+            if smooth_scroll<max_scroll-0.5 {c.fill(x-6.0,height-6.0,12.0,2.0,1.0,ink);}
         }
     }
 
@@ -3368,6 +3377,15 @@ impl App {
             d.step(dt);
         }
         self.slide.step(dt);
+        self.clip_scroll.target = self.clip_first as f32;
+        self.todo_scroll.target = self.todo_first as f32;
+        if !crate::bar_layout::animations_enabled() {
+            self.clip_scroll.snap(self.clip_scroll.target);
+            self.todo_scroll.snap(self.todo_scroll.target);
+        } else {
+            self.clip_scroll.step(dt);
+            self.todo_scroll.step(dt);
+        }
     }
 
     // ---------------------------------------------------------------
@@ -3576,23 +3594,25 @@ impl App {
         let dnd_btn = c.hit(dnd_x - 13.0, 5.0, 26.0, 26.0, "panel-dnd")
             .on_hover_text(if self.settings.dnd { "关闭免打扰（恢复全部消息）" } else { "开启免打扰（仅允许喝水与久坐提醒）" })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let (dh, dp) = c.hover_t(&dnd_btn);
+        let (dh, _dp) = c.hover_t(&dnd_btn);
+        let dk = c.press_scale(&dnd_btn, 0.06, 0.12);
         let active_bg = if self.settings.dnd { 34.0 } else { 0.0 };
-        c.circle(dnd_x, 18.0, 12.5, Color32::from_rgba_unmultiplied(168, 152, 255, ((dh * 24.0).max(active_bg)) as u8));
+        c.circle(dnd_x, 18.0, 12.5 * dk, Color32::from_rgba_unmultiplied(168, 152, 255, ((dh * 24.0).max(active_bg)) as u8));
         let moon_col = if self.settings.dnd {
             Color32::from_rgb(186, 172, 255)
         } else {
             paint::mix(theme::GRAY, theme::WHITE, dh)
         };
-        paint::crescent(&c.scaled(dnd_x, 18.0, 1.0 - dp * 0.08), dnd_x, 18.0, 5.8, moon_col);
+        paint::crescent(&c.scaled(dnd_x, 18.0, dk), dnd_x, 18.0, 5.8, moon_col);
         if dnd_btn.clicked() {
             self.settings.dnd = !self.settings.dnd;
             self.settings.save();
         }
         let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(format!("打开{}设置窗口",PAGE_NAMES[self.page]));
-        let (hover,press)=c.hover_t(&settings);
-        c.circle(394.0,18.0,13.0,Color32::from_white_alpha((hover*24.0) as u8));
-        paint::gear(&c.scaled(394.0,18.0,0.8*(1.0-press*0.08)),394.0,18.0,paint::mix(theme::GRAY,theme::WHITE,hover));
+        let (hover,_press)=c.hover_t(&settings);
+        let sk = c.press_scale(&settings, 0.06, 0.12);
+        c.circle(394.0,18.0,13.0 * sk,Color32::from_white_alpha((hover*24.0) as u8));
+        paint::gear(&c.scaled(394.0,18.0,0.8*sk),394.0,18.0,paint::mix(theme::GRAY,theme::WHITE,hover));
         if settings.clicked(){self.settings_tab=PAGE_SETTINGS_TABS[self.page];self.open_settings();}
         if self.subpage==Some(self.page) {
             c.text(15.0,25.0,"‹",19.0,W::Bold,theme::WHITE,H::Left);
@@ -3609,18 +3629,21 @@ impl App {
         let e = self.page_e();
         let in_tx = e < 0.55 && self.page_from != self.page;
         if in_tx {
-            // 旧页：原地向反方向轻移并快速淡出；新页：弹簧滑入 + 稍晚淡入
+            // 流体切页编排：旧页微缩退隐、新页带弹性位移与轻微纵深放大浮入。
             let old_a = 1.0 - smoothstep(0.0, 0.16, e);
-            let new_a = smoothstep(0.03, 0.28, e);
-            let old_dx = -self.page_dir * 18.0 * anim::ease_out_cubic(e / 0.3);
+            let new_a = anim::ease_out_cubic(anim::remap(e, 0.02, 0.26));
+            let old_t = anim::ease_out_cubic((e / 0.22).min(1.0));
+            let new_t = anim::ease_out_cubic((e / 0.34).min(1.0));
+            let old_dx = -self.page_dir * 20.0 * old_t;
+            let page_cy = self.expanded_height() * 0.5;
             if old_a > 0.0 {
                 let oc = c.faded(old_a).ghost();
                 self.page_title(self.page_from, &oc);
-                self.render_page(self.page_from, &oc.shifted(old_dx, 0.0), env, &mut Vec::new());
+                self.render_page(self.page_from, &oc.scaled(PW * 0.5, page_cy, lerp(1.0, 0.965, old_t)).shifted(old_dx, 0.0), env, &mut Vec::new());
             }
             let nc = c.faded(new_a);
             self.page_title(self.page, &nc);
-            let nc = nc.shifted(self.slide.pos, 0.0);
+            let nc = nc.scaled(PW * 0.5, page_cy, lerp(0.965, 1.0, new_t)).shifted(self.slide.pos, 0.0);
             let nc = if e < 0.12 { nc.ghost() } else { nc };
             self.render_page(self.page, &nc, env, cmds);
         } else {
@@ -3661,10 +3684,12 @@ impl App {
         let arrow_y=if self.page==6||self.page==8{88.0}else{68.0};
         let l = c.hit(8.0, arrow_y-13.0, 26.0, 26.0, "nav-l");
         let r = c.hit(385.0, arrow_y-13.0, 26.0, 26.0, "nav-r");
-        let (lh, lp) = c.hover_t(&l);
-        let (rh, rp) = c.hover_t(&r);
-        paint::chevron(c, 21.0, arrow_y, -1.0, lh, lp);
-        paint::chevron(c, 398.0, arrow_y, 1.0, rh, rp);
+        let (lh, _lp) = c.hover_t(&l);
+        let (rh, _rp) = c.hover_t(&r);
+        let lk = c.press_scale(&l, 0.07, 0.13);
+        let rk = c.press_scale(&r, 0.07, 0.13);
+        paint::chevron(c, 21.0, arrow_y, -1.0, lh, lk);
+        paint::chevron(c, 398.0, arrow_y, 1.0, rh, rk);
         if l.clicked() { self.navigate_page(false); }
         if r.clicked() { self.navigate_page(true); }
         // 页码豆：宽度由弹簧驱动，整行实时居中；当前页是白色长条

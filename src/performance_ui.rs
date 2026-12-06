@@ -1014,6 +1014,8 @@ impl App {
         let [x, y, w, h] = rect;
         let response = c.hit(x, y, w, h, ("performance-card", key)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let (hover, press) = c.hover_t(&response);
+        let k = c.press_scale(&response, 0.015, 0.028);
+        let c = c.scaled(x + w / 2., y + h / 2., k);
         let r = if h > 80. { 16. } else { 14. };
         // 对齐日历卡片的深色半透烟熏风格，去掉顶部发白雾面渐变，保留细腻高光描边。
         let base_fill = Color32::from_rgba_unmultiplied(15, 19, 27, 152);
@@ -1056,10 +1058,12 @@ impl App {
         let [x, y, w, h] = BACK;
         let response = c.hit(x, y - 3., w, h + 6., "performance-back").on_hover_text("返回总览");
         let (hover, _) = c.hover_t(&response);
-        c.fill(x, y, w, h, h / 2., mix(Color32::from_rgb(30, 30, 33), RAISED, hover));
+        let k = c.press_scale(&response, 0.05, 0.11);
+        let bc = c.scaled(x + w / 2., y + h / 2., k);
+        bc.fill(x, y, w, h, h / 2., mix(Color32::from_rgb(30, 30, 33), RAISED, hover));
         let ink = mix(Color32::from_gray(150), INK, hover);
         let (cx, cy) = (x + w / 2. - 0.5, y + h / 2.);
-        c.path(&[(cx + 2., cy - 4.), (cx - 2., cy), (cx + 2., cy + 4.)], 1.6, ink);
+        bc.path(&[(cx + 2., cy - 4.), (cx - 2., cy), (cx + 2., cy + 4.)], 1.6, ink);
         if response.clicked() {
             self.performance.view = Some(View::Overview);
         }
@@ -1069,7 +1073,7 @@ impl App {
     fn performance_tabs(&mut self, c: &Card, view: View) -> f32 {
         let ctx = c.ui.ctx().clone();
         let current = View::DETAILS.iter().position(|v| *v == view).unwrap_or(0);
-        let slide = ctx.animate_value_with_time(egui::Id::new("performance-tab-slide"), current as f32, 0.22);
+        let slide = c.spring_value(egui::Id::new("performance-tab-slide"), current as f32, 0.26, 0.78, 1.0);
         let r = self.performance.latest.clone();
         let w = tab_w();
         let sx = LEFT + slide * (w + TAB_GAP);

@@ -292,12 +292,71 @@ impl<'a> Card<'a> {
         let rect=self.rect(x,y,w,h).intersect(self.painter.clip_rect());
         self.ui.interact(rect,Id::new(("card-drag",self.live,id)),if self.live{Sense::click_and_drag()}else{Sense::hover()})
     }
-    /// 悬停 / 按下的平滑过渡量（0..1）。
+    /// 悬停 / 按下的平滑过渡量（0..1），采用缓出曲线让高亮与着色过渡更柔和。
     pub fn hover_t(&self, r: &Response) -> (f32, f32) {
         let ctx = self.ui.ctx();
-        let h = ctx.animate_bool_with_time(r.id.with("h"), self.live && r.hovered(), 0.14);
-        let p = ctx.animate_bool_with_time(r.id.with("p"), self.live && r.is_pointer_button_down_on(), 0.07);
+        let h = crate::anim::ease_out_cubic(ctx.animate_bool_with_time(r.id.with("h"), self.live && r.hovered(), 0.16));
+        let p = crate::anim::ease_out_cubic(ctx.animate_bool_with_time(r.id.with("p"), self.live && r.is_pointer_button_down_on(), 0.09));
         (h, p)
+    }
+
+    /// 任意浮点目标值的物理弹簧插值（按控件 `id` 持久化，支持随时打断并保留速度）。
+    pub fn spring_value(&self, id: Id, target: f32, response: f32, zeta: f32, scale: f32) -> f32 {
+        if !crate::bar_layout::animations_enabled() {
+            return target;
+        }
+        let ctx = self.ui.ctx();
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
+        let (pos, active) = ctx.data_mut(|d| {
+            let s = d.get_temp_mut_or_insert_with(id, || crate::anim::Spring::from_response(target, response, zeta));
+            s.tune_response(response, zeta);
+            s.target = target;
+            if dt > 0.0 {
+                s.step(dt);
+            }
+            (s.pos, !s.settled(scale))
+        });
+        if active && self.live {
+            ctx.request_repaint();
+        }
+        pos
+    }
+
+    /// 通用按钮流体缩放弹簧：悬停轻浮、按下柔韧压缩、点击松手弹性回弹（极短快点也有脉冲回弹）。
+    pub fn press_scale(&self, r: &Response, hover_lift: f32, press_depth: f32) -> f32 {
+        if !crate::bar_layout::animations_enabled() {
+            return 1.0;
+        }
+        let ctx = self.ui.ctx();
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
+        let pressed = self.live && r.is_pointer_button_down_on();
+        let hovered = self.live && r.hovered();
+        let clicked = self.live && r.clicked();
+        let (target, response, zeta) = if pressed {
+            (1.0 - press_depth, 0.13, 0.85)
+        } else if hovered {
+            (1.0 + hover_lift, 0.22, 0.72)
+        } else {
+            (1.0, 0.24, 0.62)
+        };
+        let id = r.id.with("btn-spring");
+        let (pos, active) = ctx.data_mut(|d| {
+            let s = d.get_temp_mut_or_insert_with(id, || crate::anim::Spring::from_response(1.0, 0.22, 0.72));
+            s.tune_response(response, zeta);
+            s.target = target;
+            if clicked {
+                // 极短鼠标点击也能触发清脆的下压回弹脉冲
+                s.vel = s.vel.min(-press_depth * 18.0);
+            }
+            if dt > 0.0 {
+                s.step(dt);
+            }
+            (s.pos.clamp(0.84, 1.12), !s.settled(0.15))
+        });
+        if active && self.live {
+            ctx.request_repaint();
+        }
+        pos
     }
 }
 
@@ -400,7 +459,7 @@ mod gradient_tests {
     }
 }
 
-/// 胶囊按钮：悬停提亮、按下轻微缩小，返回 (响应, 内容画布)。
+/// 胶囊按钮：悬停轻浮提亮、按下柔韧压缩并带点击回弹，返回 (响应, 内容画布)。
 pub fn capsule<'a>(
     c: &Card<'a>,
     x: f32,
@@ -412,8 +471,8 @@ pub fn capsule<'a>(
     hover: Color32,
 ) -> (Response, Card<'a>) {
     let r = c.hit(x, y, w, h, id);
-    let (ht, pt) = c.hover_t(&r);
-    let k = 1.0 - 0.05 * pt;
+    let (ht, _pt) = c.hover_t(&r);
+    let k = c.press_scale(&r, 0.022, 0.065);
     let inner = c.scaled(x + w / 2.0, y + h / 2.0, k);
     inner.fill(x, y, w, h, h / 2.0, mix(base, hover, ht));
     (r, inner)
@@ -426,11 +485,10 @@ pub fn close(c:&Card,cx:f32,cy:f32,r:f32,color:Color32) {
     c.seg((cx-r,cy+r),(cx+r,cy-r),1.2,color);
 }
 
-pub fn chevron(c: &Card, x: f32, y: f32, dir: f32, hover: f32, press: f32) {
-    let k = 1.0 - 0.08 * press;
-    let c = c.scaled(x, y, k);
+pub fn chevron(c: &Card, x: f32, y: f32, dir: f32, hover: f32, scale: f32) {
+    let c = c.scaled(x, y, scale);
     c.circle(x, y, 9.0, mix(theme::ARROW_BG, Color32::from_rgb(78, 78, 82), hover));
-    let nudge = dir * 0.8 * hover;
+    let nudge = dir * 1.0 * hover;
     let (cx, s) = (x + nudge + dir * 0.6, 2.7);
     c.path(&[(cx - dir * s * 0.75, y - s), (cx + dir * s * 0.45, y), (cx - dir * s * 0.75, y + s)], 1.6, Color32::WHITE);
 }

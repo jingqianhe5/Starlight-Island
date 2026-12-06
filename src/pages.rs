@@ -122,9 +122,10 @@ impl App {
         let ic=if has {theme::WHITE}else{Color32::from_rgb(88,88,92)};
         let btn=|x:f32,w:f32,id:&str| {
             let response=c.hit(x-w/2.0,y-12.0,w,24.0,id);
-            let (hover,pressed)=c.hover_t(&response);
-            if has && hover>0.01 {c.faded(hover).circle(x,y,12.5,Color32::from_white_alpha(20));}
-            (response,c.scaled(x,y,1.0-0.1*pressed))
+            let (hover,_pressed)=c.hover_t(&response);
+            let k=c.press_scale(&response,0.06,0.14);
+            if has && hover>0.01 {c.faded(hover).circle(x,y,12.5*k,Color32::from_white_alpha(20));}
+            (response,c.scaled(x,y,k))
         };
         let (lyrics_button,lyrics_card)=btn(74.0,26.0,"m-lyr");
         lyrics_card.text(74.0,y+5.0,"词",14.0,W::Semibold,if !has {ic}else if self.show_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
@@ -304,10 +305,10 @@ impl App {
         c.text(264.0, 61.0, &format!("{:02}:{:02}", secs / 60, secs % 60), size::HERO + 1.0, W::Bold, if resting{theme::SOFT_GREEN}else{theme::WHITE}, H::Center);
         c.text(264.0, 79.0, self.pomo.phase.label(), size::SMALL, W::Regular, theme::GRAY, H::Center);
 
-        // 重置：点一下图标转一圈
+        // 重置：点一下图标转一圈 + 弹性按压回弹
         let r = c.hit(317.0, 38.0, 24.0, 24.0, "f-reset");
-        let (h, p) = c.hover_t(&r);
-        let rc = c.scaled(329.0, 50.0, 1.0 - 0.1 * p);
+        let (h, _p) = c.hover_t(&r);
+        let rc = c.scaled(329.0, 50.0, c.press_scale(&r, 0.06, 0.13));
         rc.circle(329.0, 50.0, 11.0, mix(Color32::from_rgb(28, 28, 30), Color32::from_rgb(50, 50, 54), h));
         paint::reset(&rc, 329.0, 50.0, -self.reset_spin.pos, Color32::from_gray(230));
         if r.clicked() {
@@ -730,7 +731,7 @@ impl App {
             let s = self.shelf_x.entry(p.clone()).or_insert_with(|| {
                 // 新放入的从右侧滑进来；启动时已有的直接就位
                 let start = if born.is_some() { target + slot * 0.9 } else { target };
-                Spring::new(start, 230.0, 0.9)
+                Spring::from_response(start, 0.28, 0.82)
             });
             s.target = target;
             s.step(dt);
@@ -747,8 +748,8 @@ impl App {
             let r = row.hit_drag(x - 31.0, 30.0, 62.0, 78.0, ("shelf", p));
             let show_hint=self.shelf_menu_rect.is_none() && !r.context_menu_opened() && !r.secondary_clicked();
             if show_hint {r.clone().on_hover_text(p.display().to_string());}
-            let (h, pr) = row.hover_t(&r);
-            let cc = row.faded(a).scaled(x, 66.0, 1.0 - 0.04 * pr);
+            let (h, _pr) = row.hover_t(&r);
+            let cc = row.faded(a).scaled(x, 66.0, row.press_scale(&r, 0.03, 0.06));
             if h > 0.01 {
                 cc.fill(x - 31.0, 30.0, 62.0, 78.0, 10.0, Color32::from_white_alpha((16.0 * h) as u8));
             }
@@ -827,36 +828,51 @@ impl App {
         }
 
         c.fill(42.0, 31.0, 335.0, 93.0, 12.0, theme::CARD);
-        // 超过一屏时右侧细滚动条，滚轮查看。
+        let max_scroll = n.saturating_sub(CLIP_ROWS) as f32;
+        let scroll = self.clip_scroll.pos.clamp(0.0, max_scroll);
+        // 超过一屏时右侧细滚动条跟随弹簧位置丝滑滑动。
         if n > CLIP_ROWS {
             let (top, track) = (38.0, 79.0);
             let thumb = (track * CLIP_ROWS as f32 / n as f32).max(12.0);
-            let y = top + (track - thumb) * self.clip_first as f32 / (n - CLIP_ROWS) as f32;
+            let y = top + (track - thumb) * scroll / (n - CLIP_ROWS) as f32;
             c.fill(371.0, top, 2.5, track, 1.25, Color32::from_white_alpha(14));
             c.fill(371.0, y, 2.5, thumb, 1.25, Color32::from_white_alpha(70));
         }
         let mut action: Option<(usize, u8)> = None; // 0 复制 1 固定 2 删除
-        for (row, (index, clip)) in items.iter().enumerate().skip(self.clip_first).take(CLIP_ROWS).enumerate() {
-            let y = 44.0 + row as f32 * 22.5;
-            let r = c.hit(48.0, y - 10.0, 323.0, 20.0, ("clip", index, clip.text.len(), clip.at.as_str()));
-            let (h, _) = c.hover_t(&r);
+        let list = c.clipped(44.0, 32.0, 326.0, 91.0);
+        let start = scroll.floor() as usize;
+        let end = (start + CLIP_ROWS + 2).min(n);
+        for index in start..end {
+            let clip = &items[index];
+            let y = 44.0 + (index as f32 - scroll) * 22.5;
+            let edge = smoothstep(24.0, 40.0, y) * smoothstep(130.0, 114.0, y);
+            if edge <= 0.01 {
+                continue;
+            }
+            let rc = list.faded(edge);
+            let r = rc.hit(48.0, y - 10.0, 323.0, 20.0, ("clip", index, clip.text.len(), clip.at.as_str()));
+            let (h, _) = rc.hover_t(&r);
+            let rk = rc.press_scale(&r, 0.008, 0.02);
+            let row_c = rc.scaled(209.5, y, rk);
             if h > 0.01 {
-                c.fill(48.0, y - 10.0, 323.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
+                row_c.fill(48.0, y - 10.0, 323.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
             }
             if clip.pinned {
-                paint::pin(c, 58.0, y, 9.0, theme::BLUE);
+                paint::pin(&row_c, 58.0, y, 9.0, theme::BLUE);
             } else {
-                c.circle(58.0, y, 2.2, Color32::from_gray(110));
+                row_c.circle(58.0, y, 2.2, Color32::from_gray(110));
             }
-            let text = c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 210.0);
-            c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
-            c.text(318.0, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
+            let text = row_c.fit(&crate::clipboard::preview(&clip.text), size::BODY, W::Regular, 210.0);
+            row_c.text(68.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(235), H::Left);
+            row_c.text(318.0, y + 3.5, &clip.at, size::TINY, W::Regular, theme::DIM, H::Right);
             let tip: String = clip.text.chars().take(400).collect();
             let r = r.on_hover_text(format!("{tip}{}\n点击复制", if clip.text.chars().count() > 400 { "…" } else { "" }));
-            let pin = c.hit(323.0, y - 9.0, 18.0, 18.0, ("clip-pin", index)).on_hover_text(if clip.pinned { "取消固定" } else { "固定（清空时保留）" });
-            paint::pin(c, 332.0, y, 9.0, if clip.pinned || pin.hovered() { theme::BLUE } else { theme::GRAY });
-            let delete = c.hit(345.0, y - 9.0, 17.0, 18.0, ("clip-delete", index)).on_hover_text("删除这条记录");
-            paint::close(c, 353.5, y, 2.4, theme::GRAY);
+            let pin = rc.hit(323.0, y - 9.0, 18.0, 18.0, ("clip-pin", index)).on_hover_text(if clip.pinned { "取消固定" } else { "固定（清空时保留）" });
+            let pk = rc.press_scale(&pin, 0.08, 0.14);
+            paint::pin(&rc.scaled(332.0, y, pk), 332.0, y, 9.0, if clip.pinned || pin.hovered() { theme::BLUE } else { theme::GRAY });
+            let delete = rc.hit(345.0, y - 9.0, 17.0, 18.0, ("clip-delete", index)).on_hover_text("删除这条记录");
+            let dk = rc.press_scale(&delete, 0.08, 0.14);
+            paint::close(&rc.scaled(353.5, y, dk), 353.5, y, 2.4, if delete.hovered() { theme::WHITE } else { theme::GRAY });
             if delete.clicked() { action = Some((index, 2)); }
             else if pin.clicked() { action = Some((index, 1)); }
             else if r.clicked() { action = Some((index, 0)); }
@@ -950,9 +966,16 @@ impl App {
             }
             let ctx = c.ui.ctx().clone();
             let cap = if editing { 2 } else { 3 };
+            let list_card = if editing { c.clone() } else { c.clipped(200.0, 34.0, 173.0, 74.0) };
+            let max_scroll = count.saturating_sub(cap) as f32;
+            let scroll = if editing { self.todo_first as f32 } else { self.todo_scroll.pos.clamp(0.0, max_scroll) };
+            let start = if editing { self.todo_first.min(count.saturating_sub(1)) } else { scroll.floor() as usize };
             let mut shown = 0;
-            for &i in order.iter().skip(self.todo_first.min(count.saturating_sub(1))) {
-                if shown >= cap {
+            for (offset, &i) in order.iter().enumerate().skip(start) {
+                if editing && shown >= cap {
+                    break;
+                }
+                if !editing && offset >= start + cap + 2 {
                     break;
                 }
                 let item = self.todos.items[i].clone();
@@ -960,20 +983,28 @@ impl App {
                     continue;
                 }
                 let today_item = item.scheduled_on(&env.today);
-                let y = row_y(row);
-                let r = c.hit(202.0, y - 10.0, 169.0, 20.0, ("todo", &item.id));
-                let (h, _) = c.hover_t(&r);
+                let y = if editing { row_y(row) } else { 46.0 + (offset as f32 - scroll) * 22.0 };
+                let edge = if editing { 1.0 } else { smoothstep(26.0, 42.0, y) * smoothstep(112.0, 94.0, y) };
+                if edge <= 0.01 {
+                    continue;
+                }
+                let lc = list_card.faded(edge);
+                let r = lc.hit(202.0, y - 10.0, 169.0, 20.0, ("todo", &item.id));
+                let (h, _) = lc.hover_t(&r);
+                let rk = lc.press_scale(&r, 0.008, 0.02);
+                let lc = lc.scaled(286.5, y, rk);
                 if h > 0.01 {
-                    c.fill(202.0, y - 10.0, 169.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
+                    lc.fill(202.0, y - 10.0, 169.0, 20.0, 7.0, Color32::from_white_alpha((12.0 * h) as u8));
                 }
                 let checked = item.done_for(&env.today);
-                let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", &item.id)), checked, 0.28);
-                let rc = if today_item { c.clone() } else { c.faded(0.45) };
-                if self.todo_choosing{paint::pencil(c,212.0,y,10.0,theme::BLUE);}else{
+                let ct = ctx.animate_bool_with_time(egui::Id::new(("todo-check", &item.id)), checked, 0.24);
+                let check_pop = lc.spring_value(egui::Id::new(("todo-check-s", &item.id)), if checked { 1.0 } else { 0.0 }, 0.26, 0.64, 1.0).max(0.0);
+                let rc = if today_item { lc.clone() } else { lc.faded(0.45) };
+                if self.todo_choosing{paint::pencil(&lc,212.0,y,10.0,theme::BLUE);}else{
                     rc.ring(212.0, y, 5.2, 1.3, paint::alpha(Color32::from_gray(120), 1.0 - ct));
-                    if ct > 0.0 {
-                        c.circle(212.0, y, 6.0 * anim::ease_out_cubic(ct.min(1.0) / 0.6).min(1.0), theme::GREEN);
-                        paint::check(c, 212.0, y, 6.0, smoothstep(0.3, 1.0, ct), 1.4, Color32::BLACK);
+                    if check_pop > 0.01 {
+                        lc.circle(212.0, y, (6.0 * check_pop).min(7.2), theme::GREEN);
+                        paint::check(&lc, 212.0, y, 6.0, smoothstep(0.25, 0.95, check_pop.min(1.0)), 1.4, Color32::BLACK);
                     }
                 }
                 // 每周重复：文字右侧小标签（周一三五 / 工作日 / 每天）；长标题自动折行显示两行。
@@ -989,7 +1020,7 @@ impl App {
                         rc.text(223.0 + tw + 5.0, y + 3.2, &tag, size::TINY, W::Regular, if today_item { theme::BLUE } else { theme::GRAY }, H::Left);
                     }
                     if ct > 0.0 {
-                        c.fill(223.0, y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
+                        lc.fill(223.0, y + 0.2, tw * smoothstep(0.2, 1.0, ct), 1.0, 0.5, Color32::from_gray(110));
                     }
                 } else {
                     let mut split = item.text.len();
@@ -1009,22 +1040,26 @@ impl App {
                     }
                     if ct > 0.0 {
                         let p = smoothstep(0.2, 1.0, ct);
-                        c.fill(223.0, y - 4.0, w1 * p, 1.0, 0.5, Color32::from_gray(110));
-                        c.fill(223.0, y + 5.4, w2 * p, 1.0, 0.5, Color32::from_gray(110));
+                        lc.fill(223.0, y - 4.0, w1 * p, 1.0, 0.5, Color32::from_gray(110));
+                        lc.fill(223.0, y + 5.4, w2 * p, 1.0, 0.5, Color32::from_gray(110));
                     }
                 }
                 if self.todo_choosing{
-                    c.text(366.0,y+3.8,"修改",size::TINY,W::Regular,theme::BLUE,H::Right);
+                    lc.text(366.0,y+3.8,"修改",size::TINY,W::Regular,theme::BLUE,H::Right);
                     if r.clicked(){self.todo_choosing=false;self.editing=Some(item.id.clone());self.adding=false;self.buf=item.text.clone();self.todo_input_focused=false;break;}
                     row+=1;shown+=1;continue;
                 }
-                let delete=c.hit(353.0,y-9.0,17.0,18.0,("todo-delete",&item.id)).on_hover_text("删除待办").clicked();
-                paint::close(c,361.5,y,2.4,theme::GRAY);
-                let reminder=c.hit(333.0,y-9.0,18.0,18.0,("todo-reminder",&item.id)).on_hover_text(item.reminder_text().map(|due|format!("提醒：{due} · 点击修改")).unwrap_or_else(||"设置提醒与每周重复（可选）".into()));
+                let delete_r=lc.hit(353.0,y-9.0,17.0,18.0,("todo-delete",&item.id)).on_hover_text("删除待办");
+                let delete=delete_r.clicked();
+                let dk=lc.press_scale(&delete_r,0.08,0.14);
+                paint::close(&lc.scaled(361.5,y,dk),361.5,y,2.4,if delete_r.hovered(){theme::WHITE}else{theme::GRAY});
+                let reminder=lc.hit(333.0,y-9.0,18.0,18.0,("todo-reminder",&item.id)).on_hover_text(item.reminder_text().map(|due|format!("提醒：{due} · 点击修改")).unwrap_or_else(||"设置提醒与每周重复（可选）".into()));
                 let reminder_clicked=reminder.clicked();
+                let rem_k=lc.press_scale(&reminder,0.08,0.14);
+                let rem_c=lc.scaled(342.0,y,rem_k);
                 let ink=if item.due.is_some()||reminder.hovered(){theme::BLUE}else{theme::GRAY};
-                c.ring(342.0,y,4.7,1.1,ink);
-                c.path(&[(342.0,y-2.5),(342.0,y),(344.3,y+1.0)],1.1,ink);
+                rem_c.ring(342.0,y,4.7,1.1,ink);
+                rem_c.path(&[(342.0,y-2.5),(342.0,y),(344.3,y+1.0)],1.1,ink);
                 if reminder_clicked {self.open_task_reminder(i);}
                 let mut edit_this=false;
                 r.context_menu(|ui|{
