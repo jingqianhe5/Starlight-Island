@@ -3,6 +3,12 @@
 //! 所有形变都用「带速度的弹簧」驱动：目标随时可改，速度保留，
 //! 所以展开途中移开、收起途中回来都不会跳变，这是「丝滑」的关键。
 
+/// Apple SwiftUI / UIKit 流体弹簧换算：按感知响应时间 `response`（秒）计算刚度 `k = (2π / response)²`。
+pub const fn spring_stiffness(response: f32) -> f32 {
+    let omega = std::f32::consts::TAU / response;
+    omega * omega
+}
+
 /// 二阶阻尼弹簧 `x'' = -k(x - target) - c·x'`，半隐式欧拉 + 子步长积分。
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -21,9 +27,18 @@ impl Spring {
         s
     }
 
+    /// 按响应时间 `response`（秒）和阻尼比 `zeta` 创建弹簧，参数语义与 iOS Fluid Spring 一致。
+    pub fn from_response(value: f32, response: f32, zeta: f32) -> Self {
+        Self::new(value, spring_stiffness(response), zeta)
+    }
+
     pub fn tune(&mut self, stiffness: f32, zeta: f32) {
         self.k = stiffness;
         self.c = 2.0 * zeta * stiffness.sqrt();
+    }
+
+    pub fn tune_response(&mut self, response: f32, zeta: f32) {
+        self.tune(spring_stiffness(response), zeta);
     }
 
     pub fn snap(&mut self, value: f32) {
@@ -148,5 +163,29 @@ mod tests {
             b.step(1.0 / 144.0);
         }
         assert!((a.pos - b.pos).abs() < 0.01);
+    }
+
+    #[test]
+    fn response_spring_matches_fluid_curve() {
+        let mut open = Spring::from_response(0.0, 0.31, 0.72);
+        open.target = 1.0;
+        open.vel = 2.1;
+        let mut peak = 0.0_f32;
+        for _ in 0..120 {
+            open.step(1.0 / 120.0);
+            peak = peak.max(open.pos);
+        }
+        assert!(peak > 1.02 && peak < 1.07, "expected crisp fluid overshoot, got {peak}");
+        assert!(open.settled(1.0));
+
+        let mut close = Spring::from_response(1.0, 0.25, 0.95);
+        close.target = 0.0;
+        let mut min_pos = 1.0_f32;
+        for _ in 0..90 {
+            close.step(1.0 / 120.0);
+            min_pos = min_pos.min(close.pos);
+        }
+        assert!(min_pos > -0.005, "close spring should tuck in without visible bounce, got {min_pos}");
+        assert!(close.settled(1.0));
     }
 }

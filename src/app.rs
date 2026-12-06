@@ -200,13 +200,15 @@ const MINIMAL_HOVER_INTENT: f64 = 0.40;
 const LEAVE_DELAY: f64 = 0.12;
 const PAGE_EDGE_OVERLAP: f32 = 8.0;
 const SWELL: (f32, f32) = (1.075, 1.13);
-// 展开：欠阻尼，末段约 5% 过冲后回落；高度略软于宽度，像「垂落」下来。
-const OPEN_W: (f32, f32) = (330.0, 0.70);
-const OPEN_H: (f32, f32) = (290.0, 0.74);
-// 收起：临界阻尼，约 0.18 s 干净收回，无回弹。
-const CLOSE: (f32, f32) = (620.0, 1.0);
-const SWELL_K: (f32, f32) = (420.0, 0.8);
-const PAGE_SLIDE: f32 = 46.0;
+// 参考 Apple 灵动岛 / iOS Fluid Interface 弹簧模型：k = (2π / response)²。
+// 展开：宽度响应略快于高度（0.31s vs 0.365s），先横向舒展再自然垂落，末段约 3.5% 克制过冲。
+const OPEN_W: (f32, f32) = (anim::spring_stiffness(0.31), 0.72);
+const OPEN_H: (f32, f32) = (anim::spring_stiffness(0.365), 0.75);
+// 收起：非对称柔韧回弹——高度先收拢、宽度紧随收窄，近临界阻尼顺滑收进胶囊、不生硬顿挫。
+const CLOSE_W: (f32, f32) = (anim::spring_stiffness(0.275), 0.94);
+const CLOSE_H: (f32, f32) = (anim::spring_stiffness(0.245), 0.96);
+const SWELL_K: (f32, f32) = (anim::spring_stiffness(0.27), 0.78);
+const PAGE_SLIDE: f32 = 38.0;
 
 pub struct Options {
     /// 是否联网查歌词（录制/测试时关掉）。
@@ -1052,8 +1054,8 @@ impl App {
             todo_manager: Default::default(),
             water: model::Water::default(),
             shelf: model::Shelf::load(),
-            w: Spring::new(bw, CLOSE.0, CLOSE.1),
-            h: Spring::new(bh, CLOSE.0, CLOSE.1),
+            w: Spring::new(bw, CLOSE_W.0, CLOSE_W.1),
+            h: Spring::new(bh, CLOSE_H.0, CLOSE_H.1),
             open: false,
             hover_since: None,
             leave_since: None,
@@ -1073,8 +1075,8 @@ impl App {
             page_scroll_area: None,
             page_dir: 1.0,
             page_t0: -10.0,
-            slide: Spring::new(0.0, 260.0, 0.92),
-            dots: std::array::from_fn(|i| Spring::new(if i == initial_page { 16.0 } else { 4.0 }, 380.0, 0.86)),
+            slide: Spring::from_response(0.0, 0.30, 0.88),
+            dots: std::array::from_fn(|i| Spring::from_response(if i == initial_page { 16.0 } else { 4.0 }, 0.28, 0.82)),
             wheel_delta: 0.0,
             wheel_at: -1.0,
             wheel_page_at: -1.0,
@@ -1124,7 +1126,7 @@ impl App {
             music_artwork: None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
-            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
+            notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
             toast: None, toast_below: false,
             last_input: 0.0, system_idle: None,
@@ -2308,7 +2310,8 @@ impl App {
         let flare = if minimal_pill || pill { 0.0 } else { lerp(5.0, FLARE, pc) };
         let k = (w / PW).clamp(0.3, 1.1);
         let thickness = if side { crate::side_dock::SIDE_BAR_W } else { BAR_H };
-        let radius = if minimal_pill { BAR_H_MIN / 2.0 } else if pill { (w.min(h) * 0.5).min(lerp(thickness * 0.5, 26.0, pc)) } else { lerp(12.5, RAD * k.min(1.0), pc) };
+        let rad_t = anim::ease_out_cubic(pc);
+        let radius = if minimal_pill { BAR_H_MIN / 2.0 } else if pill { (w.min(h) * 0.5).min(lerp(thickness * 0.5, 26.0, rad_t)) } else { lerp(12.5, RAD * k.min(1.0), rad_t) };
         let flare_h = lerp(8.0, FLARE_H, pc);
         let thick = glass::thickness(PH);
         let glass_skin = self.settings.skin.is_glass();
@@ -2352,8 +2355,12 @@ impl App {
         let center_guide=self.paint_center_rim(&painter, body, panel, flare, flare_h, radius, env.screen);
         let content_from=crate::skin_paint::shape_count(&ctx,layer);
 
-        // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
-        let reveal = if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
+        // 流体内容编排：展开时随岛体舒展提早柔顺淡入，收起时先于边框收缩快速淡出，避免文字被挤压裁剪。
+        let reveal = if self.open {
+            anim::ease_out_cubic(anim::remap(p, 0.32, 0.92))
+        } else {
+            smoothstep(0.68, 0.96, p)
+        };
         self.reveal = reveal;
         let origin = self.content_origin(win);
         let clip = panel.intersect(win);
@@ -2431,7 +2438,17 @@ impl App {
         }
         let mut page_transition=false;
         if reveal > 0.004 && !banner && !restoring_lyrics {
-            let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
+            let c = if self.open && p >= 0.995 && reveal >= 0.998 {
+                base.faded(reveal)
+            } else {
+                let (content_scale, content_dy) = if self.open {
+                    let t = anim::ease_out_cubic(anim::remap(p, 0.22, 0.98));
+                    (lerp(0.93, 1.0, t), (1.0 - t) * -8.0)
+                } else {
+                    (lerp(0.95, 1.0, reveal), (1.0 - reveal) * -5.0)
+                };
+                base.scaled(PW * 0.5, 28.0, content_scale).shifted(0.0, content_dy).faded(reveal)
+            };
             let c = if reveal < 0.6 { c.ghost() } else { c };
             if self.calendar.draft.is_some(){self.draw_calendar_editor(&c);}else if self.task_dialog.is_some(){self.draw_task_editor(&c);}else{page_transition=self.panel_body(&c, env, &mut cmds);}
             if !self.toast_below {self.toast_layer(&c,106.0);}
@@ -3275,8 +3292,8 @@ impl App {
             self.leave_since=None;
             self.forced_open_until=0.0;
             self.music_volume_open=false;
-            self.w.tune(CLOSE.0, CLOSE.1);
-            self.h.tune(CLOSE.0, CLOSE.1);
+            self.w.tune(CLOSE_W.0, CLOSE_W.1);
+            self.h.tune(CLOSE_H.0, CLOSE_H.1);
             self.w.target=bw;
             self.h.target=bh;
         } else if want {
@@ -3289,10 +3306,16 @@ impl App {
                 self.h.tune(OPEN_H.0, OPEN_H.1);
                 self.w.target = PW;
                 self.h.target = self.expanded_height();
+                let launch_w = (PW - self.w.pos).max(0.0) * 2.1;
+                let launch_h = (self.h.target - self.h.pos).max(0.0) * 1.35;
                 if self.drag_hot {
-                    // 拖入不等缓冲，直接给一点初速度，30 ms 内就能看到形变
-                    self.w.vel = self.w.vel.max(600.0);
-                    self.h.vel = self.h.vel.max(260.0);
+                    // 拖入不等缓冲，直接给更强初速度，30 ms 内就能看到形变
+                    self.w.vel = self.w.vel.max(launch_w.max(600.0));
+                    self.h.vel = self.h.vel.max(launch_h.max(260.0));
+                } else {
+                    // 赋予克制的起步冲量，消除二阶弹簧零初速的起步迟滞，衔接悬停微胀动势
+                    self.w.vel = self.w.vel.max(launch_w);
+                    self.h.vel = self.h.vel.max(launch_h);
                 }
             } else if !self.open {
                 self.w.tune(SWELL_K.0, SWELL_K.1);
@@ -3310,8 +3333,8 @@ impl App {
                     self.open = false;
                     self.music_volume_open=false;
                     self.leave_since = None;
-                    self.w.tune(CLOSE.0, CLOSE.1);
-                    self.h.tune(CLOSE.0, CLOSE.1);
+                    self.w.tune(CLOSE_W.0, CLOSE_W.1);
+                    self.h.tune(CLOSE_H.0, CLOSE_H.1);
                     self.w.target = bw;
                     self.h.target = bh;
                     self.cancel_edit();
@@ -3324,8 +3347,8 @@ impl App {
                     self.w.tune(ATOMIC_NOTICE_W.0, ATOMIC_NOTICE_W.1);
                     self.h.tune(ATOMIC_NOTICE_H.0, ATOMIC_NOTICE_H.1);
                 } else {
-                    self.w.tune(CLOSE.0, CLOSE.1);
-                    self.h.tune(CLOSE.0, CLOSE.1);
+                    self.w.tune(CLOSE_W.0, CLOSE_W.1);
+                    self.h.tune(CLOSE_H.0, CLOSE_H.1);
                 }
                 self.w.target = bw;
                 self.h.target = bh;
