@@ -9607,6 +9607,232 @@ fn custom_readme_gallery() {
     }
 }
 
+#[test]
+#[ignore = "按需生成新版 README 动效与界面展示图"]
+fn custom_readme_gallery_v2() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::bar_layout::force_animations_for_test(true);
+    let dest = std::path::PathBuf::from(std::env::var_os("DAOZAI_README_PREVIEW_DIR").expect("需指定输出目录"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let ppp = 2.0;
+
+    let render_crop_bg = |h: &mut H, raster: &mut crate::preview_raster::Raster, crop_w: f32, crop_h: f32, out: &std::path::Path, cursor: Option<Pos2>, bg: [f32; 3], smart_non_solid: Option<bool>| {
+        h.t += 1.0 / 60.0;
+        let env = Env {
+            t: h.t,
+            clock: "19:45:20".into(),
+            today: "2026-12-07".into(),
+            date: "12月7日 周一".into(),
+            cursor,
+            bt_ready: true,
+            glass_blur: true,
+            backdrop: Some(bg),
+            smart_non_solid,
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
+            time: Some(h.t),
+            focused: true,
+            events: cursor.map(|p| vec![egui::Event::PointerMoved(p)]).unwrap_or_default(),
+            viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() })).collect(),
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let output = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                let win = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIN_W, WIN_H));
+                app.frame(ui, win, &env);
+            });
+        });
+        raster.update_textures(&output.textures_delta);
+        let primitives = h.ctx.tessellate(output.shapes, output.pixels_per_point);
+        raster.buf.fill([bg[0], bg[1], bg[2], 1.0]);
+        raster.draw(&primitives, output.pixels_per_point);
+        let mut rgba = Vec::new();
+        raster.to_rgba8(&mut rgba);
+        let full = image::RgbaImage::from_raw((crate::app::CANVAS_W * ppp) as u32, (WIN_H * ppp) as u32, rgba).unwrap();
+        let x0 = ((WIN_W / 2.0 - crop_w / 2.0) * ppp).round() as u32;
+        image::imageops::crop_imm(&full, x0, 0, (crop_w * ppp) as u32, (crop_h * ppp) as u32).to_image().save(out).unwrap();
+        raster.free_textures(&output.textures_delta);
+    };
+
+    let step_bg = |h: &mut H, cursor: Option<Pos2>, bg: [f32; 3], smart_non_solid: Option<bool>| {
+        h.t += 1.0 / 60.0;
+        let env = Env {
+            t: h.t,
+            clock: "19:45:20".into(),
+            today: "2026-12-07".into(),
+            date: "12月7日 周一".into(),
+            cursor,
+            bt_ready: true,
+            glass_blur: true,
+            backdrop: Some(bg),
+            smart_non_solid,
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
+            time: Some(h.t),
+            focused: true,
+            events: cursor.map(|p| vec![egui::Event::PointerMoved(p)]).unwrap_or_default(),
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let _ = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                let win = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIN_W, WIN_H));
+                app.frame(ui, win, &env);
+            });
+        });
+    };
+
+    let seed_perf = |h: &mut H| {
+        use crate::performance::Reading;
+        let mut base = Reading {
+            cpu: Some(21.0),
+            cpu_temp: Some(52.0),
+            cpu_power: Some(18.4),
+            gpu: Some(14.0),
+            gpu_name: "GeForce RTX 4050".into(),
+            gpu_temp: Some(46.0),
+            gpu_power: Some(11.2),
+            video_memory: Some((1_825_361_100, 6_442_450_944)),
+            memory: Some((11_596_411_699, 16_428_249_907)),
+            memory_kernel: Some(1_288_490_188),
+            memory_cache: Some(4_294_967_296),
+            memory_free: Some(3_899_102_924),
+            cores: vec![34., 16., 28., 19., 48., 14., 25., 20., 29., 12., 41., 18., 22., 19., 33., 15.],
+            cpu_mhz: Some(4340.0),
+            disk: [Some(38_800.0), Some(120_000_000.0)],
+            disk_active: Some(3.0),
+            network: [Some(13_200.0), Some(493_000.0)],
+            link_speed: Some(1_200_000_000),
+            ..Default::default()
+        };
+        let now = std::time::Instant::now();
+        for i in 0..20 {
+            let mut r = base.clone();
+            let wave = ((i as f32) * 0.45).sin();
+            r.cpu = Some(21.0 + wave * 5.0);
+            r.gpu = Some(14.0 + (wave * 3.0).abs());
+            r.disk = [Some(38_800.0 + wave * 12_000.0), Some(120_000_000.0 - wave * 25_000_000.0)];
+            r.network = [Some(13_200.0 + wave * 4_000.0), Some(493_000.0 + wave * 90_000.0)];
+            h.app.performance.history.push_back((now - std::time::Duration::from_secs(20 - i), r));
+        }
+        base.cpu = Some(21.0);
+        h.app.performance.latest = base;
+    };
+
+    // 1) 流动背景 + 明暗自适应 + 86×4.5px 遮挡缩小条 GIF 帧序列
+    {
+        let mut h = H::new();
+        h.app.settings.skin = crate::model::Skin::Classic;
+        h.app.settings.island_shape = crate::model::IslandShape::Pill;
+        h.app.settings.ambient_gradient = crate::model::AmbientGradient::Aurora;
+        h.app.settings.pet = false;
+        h.app.settings.show_battery = false;
+        h.app.settings.show_performance = true;
+        h.app.settings.performance_bar = crate::performance::BarStyle::Custom;
+        h.app.settings.performance_metrics = 5;
+        h.app.settings.solid_avoid = true;
+        seed_perf(&mut h);
+        let dark_bg = [0.09, 0.11, 0.15];
+        let light_bg = [0.92, 0.94, 0.97];
+        for _ in 0..45 { step_bg(&mut h, None, dark_bg, Some(false)); }
+        let mut raster = feature_raster();
+        let mut idx = 0usize;
+        // 阶段 A：深色壁纸下的低负载星芒极光（26 帧）
+        for _ in 0..26 {
+            for _ in 0..2 { step_bg(&mut h, None, dark_bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 390.0, 62.0, &dest.join(format!("ambient_{idx:03}.png")), None, dark_bg, Some(false));
+            idx += 1;
+        }
+        // 阶段 A2：模拟 CPU/GPU 高负载（88%）→ 流速平滑加快 + 暖橙琥珀高能感（26 帧）
+        h.app.performance.latest.cpu = Some(88.0);
+        for _ in 0..26 {
+            for _ in 0..2 { step_bg(&mut h, None, dark_bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 390.0, 62.0, &dest.join(format!("ambient_{idx:03}.png")), None, dark_bg, Some(false));
+            idx += 1;
+        }
+        h.app.performance.latest.cpu = Some(21.0);
+        // 阶段 B：平滑过渡到浅色窗口背景（28 帧）
+        for i in 0..28 {
+            let k = (i as f32 / 14.0).clamp(0.0, 1.0);
+            let bg = [
+                dark_bg[0] + (light_bg[0] - dark_bg[0]) * k,
+                dark_bg[1] + (light_bg[1] - dark_bg[1]) * k,
+                dark_bg[2] + (light_bg[2] - dark_bg[2]) * k,
+            ];
+            for _ in 0..2 { step_bg(&mut h, None, bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 390.0, 62.0, &dest.join(format!("ambient_{idx:03}.png")), None, bg, Some(false));
+            idx += 1;
+        }
+        // 阶段 C：触发遮挡缩小成 86×4.5px 流光细条（36 帧，~1.8s）
+        for _ in 0..36 {
+            for _ in 0..2 { step_bg(&mut h, None, light_bg, Some(true)); }
+            render_crop_bg(&mut h, &mut raster, 390.0, 62.0, &dest.join(format!("ambient_{idx:03}.png")), None, light_bg, Some(true));
+            idx += 1;
+        }
+        // 阶段 D：切回深色并展示「多彩流光」珠光折射（28 帧，~1.4s）
+        h.app.settings.ambient_gradient = crate::model::AmbientGradient::Prismatic;
+        for _ in 0..28 {
+            for _ in 0..2 { step_bg(&mut h, None, dark_bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 390.0, 62.0, &dest.join(format!("ambient_{idx:03}.png")), None, dark_bg, Some(false));
+            idx += 1;
+        }
+    }
+
+    // 2) 流体弹簧展开/切页/收起动效 GIF 帧序列（极简日历 <-> 精简系统性能）
+    {
+        let mut h = H::new();
+        h.app.settings.skin = crate::model::Skin::Classic;
+        h.app.settings.island_shape = crate::model::IslandShape::Pill;
+        h.app.settings.ambient_gradient = crate::model::AmbientGradient::Aurora;
+        h.app.settings.pet = false;
+        h.app.settings.show_battery = false;
+        h.app.settings.show_performance = true;
+        h.app.settings.performance_bar = crate::performance::BarStyle::Custom;
+        h.app.settings.performance_metrics = 5;
+        seed_perf(&mut h);
+        h.app.show_page(crate::app::CALENDAR_PAGE);
+        let bg = [0.11, 0.13, 0.18];
+        let center = Pos2::new(WIN_W / 2.0, 22.0);
+        for _ in 0..45 { step_bg(&mut h, None, bg, Some(false)); }
+        let mut raster = feature_raster();
+        let mut idx = 0usize;
+        // 收起态微停
+        for _ in 0..6 {
+            for _ in 0..2 { step_bg(&mut h, None, bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 468.0, 290.0, &dest.join(format!("fluid_{idx:03}.png")), None, bg, Some(false));
+            idx += 1;
+        }
+        // 悬停微胀 + 流体弹簧展开到极简日历
+        for _ in 0..34 {
+            for _ in 0..2 { step_bg(&mut h, Some(center), bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 468.0, 290.0, &dest.join(format!("fluid_{idx:03}.png")), Some(center), bg, Some(false));
+            idx += 1;
+        }
+        // 保存高清日历卡片静态图
+        render_crop_bg(&mut h, &mut raster, 468.0, 266.0, &dest.join("calendar-card.png"), Some(center), bg, Some(false));
+        // 切页到精简版系统性能总览
+        h.app.show_page(crate::app::PERFORMANCE_PAGE);
+        for _ in 0..32 {
+            for _ in 0..2 { step_bg(&mut h, Some(center), bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 468.0, 290.0, &dest.join(format!("fluid_{idx:03}.png")), Some(center), bg, Some(false));
+            idx += 1;
+        }
+        // 保存新版精简性能总览静态图
+        render_crop_bg(&mut h, &mut raster, 468.0, 290.0, &dest.join("performance-gradient.png"), Some(center), bg, Some(false));
+        // 移开光标，非对称柔韧收起
+        for _ in 0..26 {
+            for _ in 0..2 { step_bg(&mut h, None, bg, Some(false)); }
+            render_crop_bg(&mut h, &mut raster, 468.0, 290.0, &dest.join(format!("fluid_{idx:03}.png")), None, bg, Some(false));
+            idx += 1;
+        }
+    }
+}
+
 /// 设置页的 AI 额度账号默认收起成一行；需要检查明细的测试先把所有账号展开。
 pub(crate) fn open_quota_details(h:&H){
     for account in &h.app.quota.config.accounts {h.ctx.data_mut(|d|d.insert_temp(egui::Id::new(("quota-account-open",account.id.clone())),true));}

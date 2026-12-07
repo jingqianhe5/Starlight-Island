@@ -147,7 +147,9 @@ fn hsl_to_rgb255(h: f32, s: f32, l: f32) -> [f32; 3] {
     [((r1 + m) * 255.0).clamp(0.0, 255.0), ((g1 + m) * 255.0).clamp(0.0, 255.0), ((b1 + m) * 255.0).clamp(0.0, 255.0)]
 }
 
-/// 岛体动态流动背景渐变（背景明暗自适应 + 柔和分裂互补色 + 玻璃边缘折射 + 通知光波优先礼让）：
+/// 岛体动态流动背景渐变（背景明暗自适应 + 柔和分裂互补色 + 玻璃边缘折射 + 负载驱动流速与高能暖光 + 通知礼让）：
+/// - `flow` 为按 CPU/GPU 负载动态积分的连续相位，负载升高时流速如引擎般顺滑加快（0.75× → 2.8×），绝不跳帧倒转；
+/// - 负载超过 75% 时边缘波峰柔和渗出暖橙/琥珀高能感，一眼感知电脑高负载；
 /// - 实时跟随背后 `backdrop_rgb` 在流动中平滑过渡：浅底自动切为深邃高对比宝石流光，深底保持清亮极光；
 /// - 背后有明显色相时自动偏转 ±150° 分裂互补色，清晰醒目且不刺眼；
 /// - 弹出消息/通知光波时通过 `notice_duck` 平滑退让，绝不与信息动效撞色；
@@ -163,6 +165,8 @@ fn ambient_gradient_blend(
     h: f32,
     expand: f32,
     t: f32,
+    flow: f32,
+    load: f32,
     mode: model::AmbientGradient,
     minimal: bool,
     music_playing: bool,
@@ -176,8 +180,6 @@ fn ambient_gradient_blend(
     let yield_k = if minimal { 1.0 } else { (1.0 - notice_duck.clamp(0.0, 1.0) * 0.94).clamp(0.06, 1.0) };
     let tau = std::f32::consts::TAU;
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
-    let speed = if music_playing { 1.55 } else { 1.0 };
-    let flow = t * speed;
     let beat = if music_playing {
         let pulse = (t * 4.2).sin().powi(2) * (0.65 + 0.35 * (t * 2.1 + 0.7).cos());
         let wave = 0.5 + 0.5 * (tau * (u * 1.05 - t * 0.54)).cos();
@@ -190,6 +192,8 @@ fn ambient_gradient_blend(
     let light_bg = smoothstep(0.30, 0.78, bg_luma);
     let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
     let chroma_w = smoothstep(0.14, 0.44, bg_s);
+    // 负载超过 72% 开始平滑浮现暖橙/琥珀高能感，96% 达到峰值。
+    let heat = smoothstep(0.72, 0.96, load.clamp(0.0, 1.0));
 
     let v_rim = ((v - 0.46).abs() / 0.54).clamp(0.0, 1.0).powf(1.40);
     let u_rim = ((u - 0.50).abs() / 0.50).clamp(0.0, 1.0).powf(1.85);
@@ -257,6 +261,18 @@ fn ambient_gradient_blend(
         }
         model::AmbientGradient::Off => return base,
     };
+
+    // 高负载（>75%）时在边缘与扫光波峰泛出暖橙/琥珀高能感，既直观又克制。
+    if heat > 0.005 {
+        let warm_r = lerp(255.0, 236.0, light_bg);
+        let warm_g = lerp(148.0, 108.0, light_bg);
+        let warm_b = lerp(52.0, 36.0, light_bg);
+        let hw = heat * (0.34 + 0.44 * sweep.max(v_rim));
+        gr = lerp(gr, warm_r, hw.min(0.72));
+        gg = lerp(gg, warm_g, hw.min(0.72));
+        gb = lerp(gb, warm_b, hw.min(0.72));
+        mix_w = (mix_w + 0.14 * heat * glass_edge * yield_k).min(0.96);
+    }
 
     if let Some([tr, tg, tb]) = music_tint {
         let tint_w = if mode == model::AmbientGradient::Aurora { 0.40 } else { 0.26 };
@@ -1131,6 +1147,8 @@ pub struct App {
     glass_tint:f32,
     backdrop_rgb:[f32;3],
     notice_duck:f32,
+    ambient_load:f32,
+    ambient_phase:f32,
     classic_live_blur:bool,
     pub(crate) fluid:crate::fluid::Fluid,
     pub(crate) fluid_origin:Pos2,
@@ -1315,7 +1333,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
@@ -2279,6 +2297,14 @@ impl App {
         let duck_target = if !self.open && (self.atomic_animating() || self.notice.is_some()) { 1.0 } else { 0.0 };
         let duck_rate = if duck_target > self.notice_duck { 10.0 } else { 2.6 };
         self.notice_duck = anim::approach(self.notice_duck, duck_target, duck_rate, dt);
+        // 取 CPU 与 GPU 占用的较大值平滑驱动流动速度（0.75× 悠闲漫游 → 2.8× 高能疾驰），积分相位确保变速绝不跳帧。
+        let raw_load = (self.performance.latest.cpu.unwrap_or(0.0).max(self.performance.latest.gpu.unwrap_or(0.0)) / 100.0).clamp(0.0, 1.0);
+        self.ambient_load = anim::approach(self.ambient_load, raw_load, 2.0, dt);
+        if bar::animations_enabled() && self.settings.ambient_gradient != model::AmbientGradient::Off {
+            let load_speed = 0.75 + 2.05 * self.ambient_load.powf(1.25);
+            let music_boost = if self.media.playing && self.media.is_music() { 0.45 } else { 0.0 };
+            self.ambient_phase = (self.ambient_phase + dt * (load_speed + music_boost)) % 10_000.0;
+        }
         let smart_idle_show = env.idle_seconds.is_some_and(|s| s >= self.settings.solid_avoid_idle_secs as f64);
         let smart_minimal = self.settings.solid_avoid && env.smart_non_solid == Some(true) && !smart_idle_show;
         let browser_minimal=(self.settings.browser_minimal && self.browser_at_top) || smart_minimal;
@@ -3105,6 +3131,8 @@ impl App {
         let music_playing = self.media.playing && self.media.is_music();
         let music_tint = music_playing.then(|| self.fluid.current_tint());
         let anim_t = if bar::animations_enabled() { self.t as f32 } else { 0.0 };
+        let anim_flow = if bar::animations_enabled() { self.ambient_phase } else { 0.0 };
+        let anim_load = self.ambient_load;
         if skin == model::Skin::Classic && (rect.height() >= 8.0 || grad_mode != model::AmbientGradient::Off) {
             let bg_rgb = self.backdrop_rgb;
             let bg_luma = (0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2]).clamp(0.0, 1.0);
@@ -3129,7 +3157,7 @@ impl App {
                 let expand = self.progress().clamp(0.0, 1.0);
                 let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
                     let base = classic_surface_color(x, y, w, h, ex, use_pill, alpha);
-                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
+                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
                 });
                 painter.add(egui::Shape::mesh(mesh));
             } else {
@@ -3161,7 +3189,7 @@ impl App {
             let use_pill = pill || minimal;
             let expand = self.progress().clamp(0.0, 1.0);
             let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
-                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
+                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
             });
             painter.add(egui::Shape::mesh(mesh));
             if skin.is_glass() && rect.height() >= 10.0 && rect.width() >= 20.0 {
