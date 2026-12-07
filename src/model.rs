@@ -134,6 +134,47 @@ impl Skin {
     pub fn is_glass(self) -> bool { matches!(self, Self::GlassLight | Self::GlassDark) }
 }
 
+/// 岛体背景流动渐变方案：支持星芒极光、多彩流光与关闭，播放音乐时自动随节拍律动。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AmbientGradient {
+    #[default]
+    Aurora,
+    Prismatic,
+    Off,
+}
+
+impl AmbientGradient {
+    pub const ALL: [AmbientGradient; 3] = [AmbientGradient::Aurora, AmbientGradient::Prismatic, AmbientGradient::Off];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Aurora => "aurora",
+            Self::Prismatic => "prismatic",
+            Self::Off => "off",
+        }
+    }
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "prismatic" => Self::Prismatic,
+            "off" => Self::Off,
+            _ => Self::Aurora,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aurora => "星芒极光",
+            Self::Prismatic => "多彩流光",
+            Self::Off => "关闭",
+        }
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Aurora => "深空蓝、靛紫与星青柔光在暗底上缓慢漫游，播放音乐时融入封面色调并随节拍律动。",
+            Self::Prismatic => "蓝、紫、粉、青多色光带如流体般循环掠过，遮挡缩小条也会化身灵动流光条。",
+            Self::Off => "关闭背景流动渐变，保持静态深色磨砂底面。",
+        }
+    }
+}
+
 /// 岛体形状：贴着屏幕顶边的刘海，或悬浮在顶边下方的胶囊。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IslandShape {
@@ -201,6 +242,7 @@ pub struct Settings {
     pub display_id: String,
     /// 岛体皮肤、毛玻璃是否使用系统模糊、大小百分比、水平位置。
     pub skin: Skin,
+    pub ambient_gradient: AmbientGradient,
     pub island_shape: IslandShape,
     pub glass_blur: bool,
     pub island_size: u32,
@@ -297,7 +339,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, solid_avoid: true, solid_avoid_idle_secs: 180, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true, true, true, true, true, true, false, true, true, true], page_order: [0,1,2,3,4,5,6,7,8,9], show_clock: true, show_battery: true, show_weather: true, show_performance: true, performance_bar: crate::performance::BarStyle::Custom, performance_metrics: 5, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, dnd: false, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), skin: Skin::Classic, ambient_gradient: AmbientGradient::Aurora, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, solid_avoid: true, solid_avoid_idle_secs: 180, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true, true, true, true, true, true, false, true, true, true], page_order: [0,1,2,3,4,5,6,7,8,9], show_clock: true, show_battery: true, show_weather: true, show_performance: true, performance_bar: crate::performance::BarStyle::Custom, performance_metrics: 5, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, dnd: false, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -339,6 +381,7 @@ impl Settings {
                     if v == "pill" { s.island_shape = IslandShape::Pill; }
                     s.skin = Skin::parse(&v);
                 }
+                "ambient_gradient" => s.ambient_gradient = AmbientGradient::parse(&v),
                 "island_shape" => s.island_shape = IslandShape::parse(&v),
                 "dock" => s.dock = Dock::parse(&v),
                 "glass_blur" => s.glass_blur = v != "0",
@@ -455,6 +498,7 @@ impl Settings {
             &[
                 ("display_id".into(),self.display_id.clone()),
                 ("skin".into(),self.skin.key().into()),
+                ("ambient_gradient".into(),self.ambient_gradient.key().into()),
                 ("island_shape".into(),self.island_shape.key().into()),
                 ("dock".into(),self.dock.key().into()),
                 ("glass_blur".into(),(self.glass_blur as u8).to_string()),

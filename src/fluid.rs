@@ -77,6 +77,17 @@ impl Fluid {
         NEUTRAL
     }
 
+    /// 返回当前交叉淡入后的封面主色（归一化 RGB）。
+    pub fn current_tint(&self) -> [f32; 3] {
+        let p = ((self.t - self.tint_at) / TINT_FADE).clamp(0.0, 1.0) as f32;
+        let k = p * p * (3.0 - 2.0 * p);
+        [
+            self.tint_from[0] + (self.tint_to[0] - self.tint_from[0]) * k,
+            self.tint_from[1] + (self.tint_to[1] - self.tint_from[1]) * k,
+            self.tint_from[2] + (self.tint_to[2] - self.tint_from[2]) * k,
+        ]
+    }
+
     // ---------- 每帧推进 ----------
 
     pub fn advance(&mut self, t: f64, dt: f32) {

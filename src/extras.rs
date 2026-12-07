@@ -1869,6 +1869,12 @@ impl App {
                                 setting_row(ui,"背景模糊","需开启系统“透明效果”；关闭后改为烟熏半透明",&mut blur);
                                 self.settings.glass_blur=blur;
                             }
+                            if self.settings.skin!=Skin::Fluid {
+                                ui.separator();
+                                let gradients:Vec<(model::AmbientGradient,&str)>=model::AmbientGradient::ALL.iter().map(|g|(*g,g.label())).collect();
+                                settings_control_row_right(ui,"流动背景",|ui|{settings_segmented(ui,&mut self.settings.ambient_gradient,&gradients,74.0);});
+                                settings_hint(ui,self.settings.ambient_gradient.description());
+                            }
                             ui.separator();
                             let shapes:Vec<(model::IslandShape,&str)>=model::IslandShape::ALL.iter().map(|s|(*s,s.label())).collect();
                             settings_control_row_right(ui,"形状",|ui|{settings_segmented(ui,&mut self.settings.island_shape,&shapes,64.0);});

@@ -43,7 +43,7 @@ pub(crate) const HUD_W: f32 = 260.0;
 pub(crate) const LYRIC_BAR_W: f32 = 300.0;
 pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
-pub const BAR_W_MIN: f32 = 44.0; // 极简小条
+pub const BAR_W_MIN: f32 = 86.0; // 极简/避让细条（加长以完整展现流动渐变光带）
 pub const BAR_H_MIN: f32 = 4.5;
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
 pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
@@ -101,6 +101,107 @@ fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool
     luma = 10.0 + (luma - 10.0) * depth;
     let q = |val: f32| val.round().clamp(8.0, 92.0) as u8;
     Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 4.5), alpha)
+}
+
+/// 岛体动态流动背景渐变：支持「星芒极光」与「多彩流光」两套方案。
+/// - `minimal = true`（4.5px 遮挡缩小条）：提亮为清晰的横向流光带，即使细条也能一眼看到色彩流动；
+/// - `expand` 接近 1（展开大卡片）：自动收敛为淡雅背景微光，保证卡片文字清晰度；
+/// - `music_playing = true`：叠加柔和的节拍脉冲与流速加速，并融入当前歌曲封面主色。
+#[allow(clippy::too_many_arguments)]
+fn ambient_gradient_blend(
+    base: Color32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    expand: f32,
+    t: f32,
+    mode: model::AmbientGradient,
+    minimal: bool,
+    music_playing: bool,
+    music_tint: Option<[f32; 3]>,
+) -> Color32 {
+    if mode == model::AmbientGradient::Off {
+        return base;
+    }
+    let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
+    let speed = if music_playing { 0.62 } else { 0.34 };
+    let phase = t * speed;
+    // 音乐律动：双谐波柔和呼吸脉冲 + 横向移动光峰，零音频采样开销。
+    let beat = if music_playing {
+        let pulse = (t * 3.8).sin().powi(2) * (0.68 + 0.32 * (t * 1.9 + 0.8).cos());
+        let wave = 0.5 + 0.5 * (std::f32::consts::TAU * (u * 1.15 - t * 0.42)).cos();
+        (0.28 + 0.72 * pulse) * (0.65 + 0.35 * wave)
+    } else {
+        0.0
+    };
+
+    let (mut gr, mut gg, mut gb, mut mix_w) = match mode {
+        model::AmbientGradient::Aurora => {
+            // 星芒极光：深空蓝 / 靛紫 / 星青三条交错漫游光带
+            let c1 = 0.5 + 0.38 * (phase * 0.85).sin();
+            let c2 = 0.5 + 0.40 * (phase * 0.63 + 2.15).cos();
+            let c3 = 0.5 + 0.34 * (phase * 1.05 + 4.20).sin();
+            let b1 = (-((u - c1) / 0.36).powi(2) - ((v - 0.35) / 0.75).powi(2)).exp();
+            let b2 = (-((u - c2) / 0.34).powi(2) - ((v - 0.68) / 0.78).powi(2)).exp();
+            let b3 = (-((u - c3) / 0.28).powi(2) - ((v - 0.50) / 0.70).powi(2)).exp();
+            let sum = (b1 + b2 + b3).max(0.001);
+            let r = (56.0 * b1 + 48.0 * b2 + 162.0 * b3) / sum;
+            let g = (128.0 * b1 + 216.0 * b2 + 102.0 * b3) / sum;
+            let b = (255.0 * b1 + 236.0 * b2 + 255.0 * b3) / sum;
+            let density = (0.42 * b1 + 0.40 * b2 + 0.38 * b3).clamp(0.0, 1.0);
+            let base_strength = if minimal { 0.88 } else { 0.40 * lerp(1.0, 0.24, expand) };
+            (r, g, b, (base_strength * (0.55 + 0.45 * density) + beat * if minimal { 0.22 } else { 0.16 * lerp(1.0, 0.35, expand) }).clamp(0.0, 0.96))
+        }
+        model::AmbientGradient::Prismatic => {
+            // 多彩流光：蓝 → 紫 → 粉 → 珊瑚橙 → 青绿的连续流体光谱波
+            let ang = std::f32::consts::TAU * (u * 0.95 - phase * 0.28 + 0.12 * (v * 2.4 + phase * 0.55).sin());
+            let ang2 = std::f32::consts::TAU * (u * 0.60 + phase * 0.19);
+            let r = 148.0 + 102.0 * (ang + 0.4).cos();
+            let g = 132.0 + 104.0 * (ang + 2.5).cos();
+            let b = 178.0 + 76.0 * (ang + 4.4).cos();
+            let sheen = 0.5 + 0.5 * ang2.cos();
+            let boost = 0.85 + 0.22 * sheen;
+            let base_strength = if minimal { 0.94 } else { 0.46 * lerp(1.0, 0.22, expand) };
+            (
+                (r * boost).clamp(0.0, 255.0),
+                (g * boost).clamp(0.0, 255.0),
+                (b * boost).clamp(0.0, 255.0),
+                (base_strength * (0.62 + 0.38 * sheen) + beat * if minimal { 0.20 } else { 0.18 * lerp(1.0, 0.35, expand) }).clamp(0.0, 0.98),
+            )
+        }
+        model::AmbientGradient::Off => return base,
+    };
+
+    // 播放音乐时融合专辑封面主色，并随节拍轻微提亮光峰。
+    if let Some([tr, tg, tb]) = music_tint {
+        let tint_w = if mode == model::AmbientGradient::Aurora { 0.42 } else { 0.24 };
+        gr = lerp(gr, (tr * 255.0).clamp(0.0, 255.0), tint_w);
+        gg = lerp(gg, (tg * 255.0).clamp(0.0, 255.0), tint_w);
+        gb = lerp(gb, (tb * 255.0).clamp(0.0, 255.0), tint_w);
+        let lift = 1.0 + 0.22 * beat;
+        gr = (gr * lift).min(255.0);
+        gg = (gg * lift).min(255.0);
+        gb = (gb * lift).min(255.0);
+    }
+
+    // 4.5px 遮挡细条叠加一道横向游走的高光亮核，增强精致感。
+    if minimal {
+        let crest_x = (phase * 0.42).fract();
+        let d = (u - crest_x).abs().min(1.0 - (u - crest_x).abs());
+        let crest = (-(d / 0.16).powi(2)).exp();
+        gr = (gr + 64.0 * crest).min(255.0);
+        gg = (gg + 64.0 * crest).min(255.0);
+        gb = (gb + 68.0 * crest).min(255.0);
+        mix_w = (mix_w + 0.12 * crest).min(0.98);
+    }
+
+    let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
+    let out_r = lerp(br as f32, gr, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_g = lerp(bg as f32, gg, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_b = lerp(bb as f32, gb, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_a = if minimal { ba.max(232) } else { ba };
+    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2338,20 +2439,33 @@ impl App {
                 painter.rect_stroke(r,r.width()/2.0,egui::Stroke::new(1.0_f32,paint::alpha(rim,appear)),egui::StrokeKind::Inside);
             }
         }
-        if self.settings.skin==model::Skin::Fluid {
-            self.fluid_origin=body.min;
-            let art=self.music_artwork.as_ref().map(|(_,texture)|texture.id());
-            if art!=self.fluid_art || self.media.title!=self.fluid_title {
-                let tint=if self.media.title.is_empty(){crate::fluid::Fluid::neutral()}
-                    else if let Some((image,_))=&self.music_artwork{crate::fluid::Fluid::tint_from_image(image)}
-                    else{crate::fluid::Fluid::tint_from_title(&self.media.title)};
+        let ambient_music_tint = self.settings.skin != model::Skin::Fluid
+            && self.settings.ambient_gradient != model::AmbientGradient::Off
+            && self.media.is_music();
+        if self.settings.skin == model::Skin::Fluid || ambient_music_tint {
+            if self.settings.skin == model::Skin::Fluid {
+                self.fluid_origin = body.min;
+            }
+            let art = self.music_artwork.as_ref().map(|(_, texture)| texture.id());
+            if art != self.fluid_art || self.media.title != self.fluid_title {
+                let tint = if self.media.title.is_empty() {
+                    crate::fluid::Fluid::neutral()
+                } else if let Some((image, _)) = &self.music_artwork {
+                    crate::fluid::Fluid::tint_from_image(image)
+                } else {
+                    crate::fluid::Fluid::tint_from_title(&self.media.title)
+                };
                 self.fluid.set_tint(tint);
-                self.fluid_art=art;
+                self.fluid_art = art;
                 self.fluid_title.clone_from(&self.media.title);
             }
-            self.fluid.set_cursor(env.cursor.filter(|p|body.contains(*p)).map(|p|(p.x-body.left(),p.y-body.top())));
-            if !self.open || self.page!=0 || self.media.title.is_empty(){self.fluid.set_seek(None,0.0);}
-            self.fluid.advance(env.t,dt);
+            if self.settings.skin == model::Skin::Fluid {
+                self.fluid.set_cursor(env.cursor.filter(|p| body.contains(*p)).map(|p| (p.x - body.left(), p.y - body.top())));
+                if !self.open || self.page != 0 || self.media.title.is_empty() {
+                    self.fluid.set_seek(None, 0.0);
+                }
+            }
+            self.fluid.advance(env.t, dt);
         }
         self.paint_body(&painter, body, flare, flare_h, radius, feather);
         let atomic_guide = self.paint_atomic_pulse(&painter, body, flare, flare_h, radius, feather);
@@ -2557,10 +2671,15 @@ impl App {
             || !self.notice_width.settled(1.0);
         let pet_visible=self.pet_a>0.01 && !self.open && !minimal_pill;
         let media_playing_bar = self.media.playing && !self.open && !minimal_pill && self.notice.is_none() && self.media.is_music();
-        let ambient=self.settings.skin==model::Skin::Fluid && self.fluid.animating() || self.pomo.running && (self.open && self.page==1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
-            || self.media.playing && self.open && self.page==0
+        let ambient_gradient_active = self.settings.skin != model::Skin::Fluid
+            && self.settings.ambient_gradient != model::AmbientGradient::Off
+            && bar::animations_enabled();
+        let ambient = self.settings.skin == model::Skin::Fluid && self.fluid.animating()
+            || ambient_gradient_active
+            || self.pomo.running && (self.open && self.page == 1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
+            || self.media.playing && self.open && self.page == 0
             || media_playing_bar && self.island_lyrics_active()
-            || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some());
+            || self.notice.as_ref().is_some_and(|notice| notice.meeting.is_some());
         let animating=transitioning || ambient || media_playing_bar || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变随屏幕刷新率（60/120/144/240Hz），展开媒体/歌词 30 帧，小表情 20 帧，收起播放小条 12 帧，睡眠 10 帧，静态保持 1 帧。
         let interactive_hz = interactive_refresh_hz();
@@ -2886,9 +3005,35 @@ impl App {
             });
             return;
         }
-        let pill=self.settings.island_shape==model::IslandShape::Pill;
-        if skin==model::Skin::Classic && rect.height()>=8.0 {
-            self.paint_classic_body(painter, rect, flare, flare_h, radius, feather);
+        let pill = self.settings.island_shape == model::IslandShape::Pill;
+        let grad_mode = self.settings.ambient_gradient;
+        let minimal = rect.height() < 8.0;
+        let music_playing = self.media.playing && self.media.is_music();
+        let music_tint = music_playing.then(|| self.fluid.current_tint());
+        let anim_t = if bar::animations_enabled() { self.t as f32 } else { 0.0 };
+        if skin == model::Skin::Classic && (rect.height() >= 8.0 || grad_mode != model::AmbientGradient::Off) {
+            if grad_mode != model::AmbientGradient::Off {
+                let alpha = if minimal {
+                    236
+                } else if self.classic_live_blur {
+                    let tint = if self.glass_tint > 0.0 { self.glass_tint.clamp(0.0, 1.0) } else { 0.45 };
+                    let raw = (72.0 + 76.0 * tint).round().clamp(76.0, 148.0) as u8;
+                    (raw / 4) * 4
+                } else if pill {
+                    246
+                } else {
+                    255
+                };
+                let use_pill = pill || minimal;
+                let expand = self.progress().clamp(0.0, 1.0);
+                let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
+                    let base = classic_surface_color(x, y, w, h, ex, use_pill, alpha);
+                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint)
+                });
+                painter.add(egui::Shape::mesh(mesh));
+            } else {
+                self.paint_classic_body(painter, rect, flare, flare_h, radius, feather);
+            }
             let expand=self.progress().clamp(0.0,1.0);
             if rect.height()>=10.0 && rect.width()>=20.0 {
                 let rim_alpha=if pill { 32 } else { (12.0 + 18.0 * expand).round() as u8 };
@@ -2904,6 +3049,30 @@ impl App {
                 } else {
                     let edge=Rect::from_min_max(rect.min+Vec2::new(0.5,0.0),rect.max-Vec2::new(0.5,0.5));
                     painter.add(egui::Shape::line(shape::outline(edge,flare,flare_h,(radius-0.5).max(0.0)),egui::Stroke::new(1.0_f32,rim)));
+                }
+            }
+            return;
+        }
+        if grad_mode != model::AmbientGradient::Off {
+            let base = self.glass_fill();
+            let use_pill = pill || minimal;
+            let expand = self.progress().clamp(0.0, 1.0);
+            let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
+                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint)
+            });
+            painter.add(egui::Shape::mesh(mesh));
+            if skin.is_glass() && rect.height() >= 10.0 && rect.width() >= 20.0 {
+                if pill {
+                    let r = radius.min(rect.height().min(rect.width()) * 0.5);
+                    painter.rect_stroke(rect, r, egui::Stroke::new(1.0_f32, self.glass_rim()), egui::StrokeKind::Inside);
+                } else if self.dock().is_side() {
+                    let dock = self.dock();
+                    let edge = if dock == model::Dock::Left { Rect::from_min_max(rect.min + Vec2::new(0.0, 0.5), rect.max - Vec2::new(0.5, 0.5)) }
+                        else { Rect::from_min_max(rect.min + Vec2::new(0.5, 0.5), rect.max - Vec2::new(0.0, 0.5)) };
+                    painter.add(egui::Shape::line(shape::outline_docked(edge, dock, flare, flare_h, (radius - 0.5).max(0.0)), egui::Stroke::new(1.0_f32, self.glass_rim())));
+                } else {
+                    let edge = Rect::from_min_max(rect.min + Vec2::new(0.5, 0.0), rect.max - Vec2::new(0.5, 0.5));
+                    painter.add(egui::Shape::line(shape::outline(edge, flare, flare_h, (radius - 0.5).max(0.0)), egui::Stroke::new(1.0_f32, self.glass_rim())));
                 }
             }
             return;
