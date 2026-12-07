@@ -192,17 +192,20 @@ fn ambient_gradient_blend(
     let light_bg = smoothstep(0.30, 0.78, bg_luma);
     let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
     let chroma_w = smoothstep(0.14, 0.44, bg_s);
-    // 负载超过 72% 开始平滑浮现暖橙/琥珀高能感，96% 达到峰值。
-    let heat = smoothstep(0.72, 0.96, load.clamp(0.0, 1.0));
+    // 负载从 42% 开始逐步浮现高能暖光与光峰锐化，85%+ 达到饱满暖橙/琥珀能量态（适配多核 CPU 常见负载区间）。
+    let load_clamped = load.clamp(0.0, 1.0);
+    let heat = smoothstep(0.42, 0.85, load_clamped);
 
     let v_rim = ((v - 0.46).abs() / 0.54).clamp(0.0, 1.0).powf(1.40);
     let u_rim = ((u - 0.50).abs() / 0.50).clamp(0.0, 1.0).powf(1.85);
     let center_floor = lerp(0.22, 0.38, light_bg);
     let glass_edge = if minimal { 1.0 } else { (center_floor + (1.0 - center_floor) * v_rim.max(u_rim * 0.88)).clamp(0.0, 1.0) };
 
-    let sweep_x = (flow * 0.33).fract();
+    // 低负载时为宽柔雾光，高负载时收束为锐利疾驰的能量光束，速度感一眼可辨。
+    let sweep_x = (flow * 0.36).fract();
     let d_sweep = (u - sweep_x).abs().min(1.0 - (u - sweep_x).abs());
-    let sweep = (-(d_sweep / 0.22).powi(2)).exp();
+    let sweep_width = lerp(0.24, 0.13, load_clamped);
+    let sweep = (-(d_sweep / sweep_width).powi(2)).exp();
 
     let split_l = lerp(0.66, 0.48, light_bg);
     let split_s = lerp(0.74, 0.80, light_bg);
@@ -262,16 +265,16 @@ fn ambient_gradient_blend(
         model::AmbientGradient::Off => return base,
     };
 
-    // 高负载（>75%）时在边缘与扫光波峰泛出暖橙/琥珀高能感，既直观又克制。
+    // 中高负载（42% → 85%+）时在边缘与疾驰光束上渗出暖橙/琥珀高能感，一眼感知负载攀升。
     if heat > 0.005 {
-        let warm_r = lerp(255.0, 236.0, light_bg);
-        let warm_g = lerp(148.0, 108.0, light_bg);
-        let warm_b = lerp(52.0, 36.0, light_bg);
-        let hw = heat * (0.34 + 0.44 * sweep.max(v_rim));
-        gr = lerp(gr, warm_r, hw.min(0.72));
-        gg = lerp(gg, warm_g, hw.min(0.72));
-        gb = lerp(gb, warm_b, hw.min(0.72));
-        mix_w = (mix_w + 0.14 * heat * glass_edge * yield_k).min(0.96);
+        let warm_r = lerp(255.0, 238.0, light_bg);
+        let warm_g = lerp(142.0, 102.0, light_bg);
+        let warm_b = lerp(44.0, 32.0, light_bg);
+        let hw = heat * (0.40 + 0.52 * sweep.max(v_rim));
+        gr = lerp(gr, warm_r, hw.min(0.82));
+        gg = lerp(gg, warm_g, hw.min(0.82));
+        gb = lerp(gb, warm_b, hw.min(0.82));
+        mix_w = (mix_w + 0.20 * heat * (0.45 + 0.55 * sweep) * yield_k).min(0.96);
     }
 
     if let Some([tr, tg, tb]) = music_tint {
@@ -2297,11 +2300,11 @@ impl App {
         let duck_target = if !self.open && (self.atomic_animating() || self.notice.is_some()) { 1.0 } else { 0.0 };
         let duck_rate = if duck_target > self.notice_duck { 10.0 } else { 2.6 };
         self.notice_duck = anim::approach(self.notice_duck, duck_target, duck_rate, dt);
-        // 取 CPU 与 GPU 占用的较大值平滑驱动流动速度（0.75× 悠闲漫游 → 2.8× 高能疾驰），积分相位确保变速绝不跳帧。
+        // 取 CPU 与 GPU 占用的较大值平滑驱动流动速度（低负载 ~0.55× 静谧漫游 → 中负载 45% ~2.0× → 满载 ~3.6× 疾驰），积分相位确保变速绝不跳帧。
         let raw_load = (self.performance.latest.cpu.unwrap_or(0.0).max(self.performance.latest.gpu.unwrap_or(0.0)) / 100.0).clamp(0.0, 1.0);
-        self.ambient_load = anim::approach(self.ambient_load, raw_load, 2.0, dt);
+        self.ambient_load = anim::approach(self.ambient_load, raw_load, 2.6, dt);
         if bar::animations_enabled() && self.settings.ambient_gradient != model::AmbientGradient::Off {
-            let load_speed = 0.75 + 2.05 * self.ambient_load.powf(1.25);
+            let load_speed = 0.48 + 3.12 * self.ambient_load.powf(0.85);
             let music_boost = if self.media.playing && self.media.is_music() { 0.45 } else { 0.0 };
             self.ambient_phase = (self.ambient_phase + dt * (load_speed + music_boost)) % 10_000.0;
         }
