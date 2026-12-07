@@ -103,10 +103,56 @@ fn classic_surface_color(x: f32, y: f32, w: f32, h: f32, expand: f32, pill: bool
     Color32::from_rgba_unmultiplied(q(luma), q(luma + 1.5), q(luma + 4.5), alpha)
 }
 
-/// 岛体动态流动背景渐变（玻璃边缘折射 + 液态光带模型）：
-/// - 正常半透胶囊：中心保持深邃通透、不遮挡实时毛玻璃透底与白色文字，流动色光主要沿上下/左右曲面边缘折射滑过；
-/// - `minimal = true`（86×4.5px 遮挡缩小条）：整条化为精致的横向流光带 + 游走星芒亮核；
-/// - `expand` 接近 1（展开大卡片）：自动收敛为极淡的边缘氛围微光；
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = 0.5 * (max + min);
+    let d = max - min;
+    if d < 1e-4 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
+    let mut h = if (max - r).abs() < 1e-5 {
+        ((g - b) / d) % 6.0
+    } else if (max - g).abs() < 1e-5 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h *= 60.0;
+    if h < 0.0 {
+        h += 360.0;
+    }
+    (h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb255(h: f32, s: f32, l: f32) -> [f32; 3] {
+    let h = h.rem_euclid(360.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - 0.5 * c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [((r1 + m) * 255.0).clamp(0.0, 255.0), ((g1 + m) * 255.0).clamp(0.0, 255.0), ((b1 + m) * 255.0).clamp(0.0, 255.0)]
+}
+
+/// 岛体动态流动背景渐变（背景明暗自适应 + 柔和分裂互补色 + 玻璃边缘折射 + 通知光波优先礼让）：
+/// - 实时跟随背后 `backdrop_rgb` 在流动中平滑过渡：浅底自动切为深邃高对比宝石流光，深底保持清亮极光；
+/// - 背后有明显色相时自动偏转 ±150° 分裂互补色，清晰醒目且不刺眼；
+/// - 弹出消息/通知光波时通过 `notice_duck` 平滑退让，绝不与信息动效撞色；
+/// - `minimal = true`（86×4.5px 遮挡缩小条）：整条化为清晰流光带 + 游走星芒亮核；
+/// - `expand` 接近 1（展开大卡片）：自动收敛为淡雅边缘微光，保证卡片文字清晰度；
 /// - `music_playing = true`：流速加快并叠加柔和节拍脉冲，同时融入当前歌曲封面主色。
 #[allow(clippy::too_many_arguments)]
 fn ambient_gradient_blend(
@@ -121,15 +167,17 @@ fn ambient_gradient_blend(
     minimal: bool,
     music_playing: bool,
     music_tint: Option<[f32; 3]>,
+    backdrop_rgb: [f32; 3],
+    notice_duck: f32,
 ) -> Color32 {
     if mode == model::AmbientGradient::Off {
         return base;
     }
+    let yield_k = if minimal { 1.0 } else { (1.0 - notice_duck.clamp(0.0, 1.0) * 0.94).clamp(0.06, 1.0) };
     let tau = std::f32::consts::TAU;
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
     let speed = if music_playing { 1.55 } else { 1.0 };
     let flow = t * speed;
-    // 音乐律动：双谐波柔和呼吸脉冲 + 随节拍游走的光峰。
     let beat = if music_playing {
         let pulse = (t * 4.2).sin().powi(2) * (0.65 + 0.35 * (t * 2.1 + 0.7).cos());
         let wave = 0.5 + 0.5 * (tau * (u * 1.05 - t * 0.54)).cos();
@@ -138,53 +186,78 @@ fn ambient_gradient_blend(
         0.0
     };
 
-    // 玻璃曲面边缘折射权重：非极简态下中心区保持清透（~0.20），色光柔和聚在上下沿与左右圆角折射带上，
-    // 既让实时毛玻璃背景完全透出，又能清晰看到光波沿玻璃边缘流动。
-    let v_rim = ((v - 0.46).abs() / 0.54).clamp(0.0, 1.0).powf(1.45);
-    let u_rim = ((u - 0.50).abs() / 0.50).clamp(0.0, 1.0).powf(1.9);
-    let glass_edge = if minimal { 1.0 } else { (0.20 + 0.80 * v_rim.max(u_rim * 0.88)).clamp(0.0, 1.0) };
+    let bg_luma = (0.2126 * backdrop_rgb[0] + 0.7152 * backdrop_rgb[1] + 0.0722 * backdrop_rgb[2]).clamp(0.0, 1.0);
+    let light_bg = smoothstep(0.30, 0.78, bg_luma);
+    let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
+    let chroma_w = smoothstep(0.14, 0.44, bg_s);
 
-    // 沿玻璃表面持续滑过的柔和光峰（周期 ~3.0s，播放音乐时 ~1.9s）。
+    let v_rim = ((v - 0.46).abs() / 0.54).clamp(0.0, 1.0).powf(1.40);
+    let u_rim = ((u - 0.50).abs() / 0.50).clamp(0.0, 1.0).powf(1.85);
+    let center_floor = lerp(0.22, 0.38, light_bg);
+    let glass_edge = if minimal { 1.0 } else { (center_floor + (1.0 - center_floor) * v_rim.max(u_rim * 0.88)).clamp(0.0, 1.0) };
+
     let sweep_x = (flow * 0.33).fract();
     let d_sweep = (u - sweep_x).abs().min(1.0 - (u - sweep_x).abs());
     let sweep = (-(d_sweep / 0.22).powi(2)).exp();
 
+    let split_l = lerp(0.66, 0.48, light_bg);
+    let split_s = lerp(0.74, 0.80, light_bg);
+    let comp_a = hsl_to_rgb255(bg_h + 150.0, split_s, split_l);
+    let comp_b = hsl_to_rgb255(bg_h + 210.0, split_s, (split_l + 0.06).min(0.78));
+
     let (mut gr, mut gg, mut gb, mut mix_w) = match mode {
         model::AmbientGradient::Aurora => {
-            // 星芒极光：午夜蓝 / 冰川星青 / 浅星云紫，沿深色玻璃边缘反向漫游折射。
-            let w1 = (0.5 + 0.5 * (tau * (u * 1.0 - flow * 0.26 + 0.14 * v)).cos()).powf(1.7);
-            let w2 = (0.5 + 0.5 * (tau * (u * 0.85 + flow * 0.20 - 0.16 * v)).cos()).powf(1.9);
+            let w1 = (0.5 + 0.5 * (tau * (u * 1.0 - flow * 0.26 + 0.14 * v)).cos()).powf(1.65);
+            let w2 = (0.5 + 0.5 * (tau * (u * 0.85 + flow * 0.20 - 0.16 * v)).cos()).powf(1.85);
             let w3 = sweep * (0.55 + 0.45 * v_rim);
-            let energy = (0.58 * w1 + 0.48 * w2 + 0.62 * w3).clamp(0.0, 1.0);
+            let energy = (0.58 * w1 + 0.50 * w2 + 0.64 * w3).clamp(0.0, 1.0);
             let total = (w1 + w2 + w3 + 0.05).max(0.05);
-            let r = (48.0 * w1 + 148.0 * w2 + 116.0 * w3) / total;
-            let g = (178.0 * w1 + 112.0 * w2 + 226.0 * w3) / total;
-            let b = (248.0 * w1 + 245.0 * w2 + 255.0 * w3) / total;
-            let state_gain = if minimal { 0.94 } else { 0.58 * lerp(1.0, 0.22, expand) };
-            let w = state_gain * glass_edge * (0.18 + 0.82 * energy) + beat * glass_edge * if minimal { 0.20 } else { 0.18 * lerp(1.0, 0.35, expand) };
+
+            let c1 = [lerp(48.0, 38.0, light_bg), lerp(186.0, 112.0, light_bg), lerp(252.0, 232.0, light_bg)];
+            let c2 = [lerp(154.0, 134.0, light_bg), lerp(114.0, 56.0, light_bg), lerp(250.0, 214.0, light_bg)];
+            let c3 = [lerp(112.0, 28.0, light_bg), lerp(234.0, 178.0, light_bg), lerp(255.0, 206.0, light_bg)];
+
+            let mut r = (c1[0] * w1 + c2[0] * w2 + c3[0] * w3) / total;
+            let mut g = (c1[1] * w1 + c2[1] * w2 + c3[1] * w3) / total;
+            let mut b = (c1[2] * w1 + c2[2] * w2 + c3[2] * w3) / total;
+            if chroma_w > 0.01 {
+                let cw = chroma_w * 0.68;
+                let comp_r = (comp_a[0] * w1 + comp_b[0] * (w2 + w3)) / total;
+                let comp_g = (comp_a[1] * w1 + comp_b[1] * (w2 + w3)) / total;
+                let comp_b = (comp_a[2] * w1 + comp_b[2] * (w2 + w3)) / total;
+                r = lerp(r, comp_r, cw);
+                g = lerp(g, comp_g, cw);
+                b = lerp(b, comp_b, cw);
+            }
+            let state_gain = if minimal { 0.94 } else { lerp(0.58, 0.72, light_bg) * lerp(1.0, 0.24, expand) };
+            let w = (state_gain * glass_edge * (0.20 + 0.80 * energy) + beat * glass_edge * if minimal { 0.20 } else { 0.18 * lerp(1.0, 0.35, expand) }) * yield_k;
             (r, g, b, w.clamp(0.0, 0.94))
         }
         model::AmbientGradient::Prismatic => {
-            // 幻彩玻璃折射：类似 VisionOS / 苹果烟熏玻璃的淡雅虹彩（冰蓝 → 淡薰衣草 → 浅香槟粉 → 青白），低饱和不抢底色。
-            let ang = tau * (u * 0.88 - flow * 0.28 + 0.10 * (v * 1.8 + flow * 0.45).sin());
-            let r = 152.0 + 46.0 * (ang + 0.45).cos();
-            let g = 156.0 + 44.0 * (ang + 2.35).cos();
-            let b = 188.0 + 46.0 * (ang + 4.25).cos();
+            let base_hue = if chroma_w > 0.01 {
+                (bg_h + 180.0).rem_euclid(360.0)
+            } else {
+                225.0
+            };
+            let hue_span = lerp(110.0, 140.0, light_bg);
+            let h_pos = base_hue + hue_span * (tau * (u * 0.88 - flow * 0.28 + 0.10 * (v * 1.8 + flow * 0.45).sin())).cos();
+            let p_sat = lerp(0.46, 0.70, light_bg);
+            let p_lit = lerp(0.68, 0.46, light_bg);
+            let col = hsl_to_rgb255(h_pos, p_sat, p_lit);
             let ribbon = (0.28 + 0.72 * (0.5 + 0.5 * (tau * (u * 0.82 - flow * 0.26)).cos())).powf(1.3);
             let boost = 0.90 + 0.24 * sweep;
-            let state_gain = if minimal { 0.86 } else { 0.52 * lerp(1.0, 0.20, expand) };
-            let w = state_gain * glass_edge * (0.22 + 0.78 * ribbon.max(sweep * 0.9)) + beat * glass_edge * if minimal { 0.16 } else { 0.15 * lerp(1.0, 0.35, expand) };
+            let state_gain = if minimal { 0.88 } else { lerp(0.54, 0.68, light_bg) * lerp(1.0, 0.22, expand) };
+            let w = (state_gain * glass_edge * (0.22 + 0.78 * ribbon.max(sweep * 0.9)) + beat * glass_edge * if minimal { 0.16 } else { 0.15 * lerp(1.0, 0.35, expand) }) * yield_k;
             (
-                (r * boost).clamp(0.0, 255.0),
-                (g * boost).clamp(0.0, 255.0),
-                (b * boost).clamp(0.0, 255.0),
-                w.clamp(0.0, 0.90),
+                (col[0] * boost).clamp(0.0, 255.0),
+                (col[1] * boost).clamp(0.0, 255.0),
+                (col[2] * boost).clamp(0.0, 255.0),
+                w.clamp(0.0, 0.92),
             )
         }
         model::AmbientGradient::Off => return base,
     };
 
-    // 播放音乐时融合专辑封面主色，并随节拍轻微提亮光峰。
     if let Some([tr, tg, tb]) = music_tint {
         let tint_w = if mode == model::AmbientGradient::Aurora { 0.40 } else { 0.26 };
         gr = lerp(gr, (tr * 255.0).clamp(0.0, 255.0), tint_w);
@@ -196,14 +269,14 @@ fn ambient_gradient_blend(
         gb = (gb * lift).min(255.0);
     }
 
-    // 86×4.5px 遮挡细条叠加游走星芒亮核，细条状态下流光清晰灵动。
     if minimal {
         let comet_x = (flow * 0.44).fract();
         let d = (u - comet_x).abs().min(1.0 - (u - comet_x).abs());
         let crest = (-(d / 0.14).powi(2)).exp();
-        gr = (gr + 82.0 * crest).min(255.0);
-        gg = (gg + 84.0 * crest).min(255.0);
-        gb = (gb + 90.0 * crest).min(255.0);
+        let boost = lerp(82.0, 56.0, light_bg);
+        gr = (gr + boost * crest).min(255.0);
+        gg = (gg + boost * crest).min(255.0);
+        gb = (gb + (boost + 6.0) * crest).min(255.0);
         mix_w = (mix_w + 0.18 * crest).min(0.96);
     }
 
@@ -215,27 +288,43 @@ fn ambient_gradient_blend(
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
-/// 玻璃描边随流动渐变同步呼吸着色：让 1px 外圈折射出细腻的流光高光，不增加底面浑浊感。
-fn ambient_rim_color(base_alpha: u8, t: f32, mode: model::AmbientGradient, expand: f32, music_playing: bool) -> Color32 {
-    if mode == model::AmbientGradient::Off {
+/// 玻璃描边随背景明暗与流动渐变同步呼吸着色；通知弹出时礼让为素净中性描边，不与通知光波冲突。
+fn ambient_rim_color(
+    base_alpha: u8,
+    t: f32,
+    mode: model::AmbientGradient,
+    expand: f32,
+    music_playing: bool,
+    backdrop_rgb: [f32; 3],
+    notice_duck: f32,
+) -> Color32 {
+    if mode == model::AmbientGradient::Off || notice_duck > 0.85 {
         return Color32::from_white_alpha(base_alpha);
     }
+    let yield_k = (1.0 - notice_duck.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let bg_luma = (0.2126 * backdrop_rgb[0] + 0.7152 * backdrop_rgb[1] + 0.0722 * backdrop_rgb[2]).clamp(0.0, 1.0);
+    let light_bg = smoothstep(0.30, 0.78, bg_luma);
+    let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
+    let chroma_w = smoothstep(0.14, 0.44, bg_s);
     let speed = if music_playing { 1.55 } else { 1.0 };
     let ang = std::f32::consts::TAU * (t * speed * 0.24);
-    let (r, g, b) = match mode {
-        model::AmbientGradient::Aurora => (
-            (132.0 + 48.0 * ang.cos()) as u8,
-            (198.0 + 42.0 * (ang + 1.8).cos()) as u8,
-            255u8,
-        ),
-        model::AmbientGradient::Prismatic => (
-            (188.0 + 40.0 * ang.cos()) as u8,
-            (186.0 + 38.0 * (ang + 2.1).cos()) as u8,
-            (224.0 + 28.0 * (ang + 4.1).cos()) as u8,
-        ),
-        model::AmbientGradient::Off => (255, 255, 255),
+    let base_h = if chroma_w > 0.01 {
+        (bg_h + 180.0).rem_euclid(360.0)
+    } else if mode == model::AmbientGradient::Aurora {
+        205.0
+    } else {
+        245.0
     };
-    let a = ((base_alpha as f32) + lerp(28.0, 10.0, expand)).round().clamp(0.0, 96.0) as u8;
+    let col = hsl_to_rgb255(
+        base_h + 45.0 * ang.cos(),
+        lerp(0.55, 0.72, light_bg),
+        lerp(0.76, 0.46, light_bg),
+    );
+    let extra = lerp(lerp(28.0, 76.0, light_bg), lerp(10.0, 26.0, light_bg), expand) * yield_k;
+    let a = ((base_alpha as f32) + extra).round().clamp(0.0, 148.0) as u8;
+    let r = lerp(255.0, col[0], yield_k) as u8;
+    let g = lerp(255.0, col[1], yield_k) as u8;
+    let b = lerp(255.0, col[2], yield_k) as u8;
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
@@ -1080,6 +1169,8 @@ pub struct App {
     browser_minimal_active:bool,
     /// 毛玻璃着色量（平滑过渡，避免背景变化时闪烁）；0 表示尚未初始化。
     glass_tint:f32,
+    backdrop_rgb:[f32;3],
+    notice_duck:f32,
     classic_live_blur:bool,
     pub(crate) fluid:crate::fluid::Fluid,
     pub(crate) fluid_origin:Pos2,
@@ -1264,7 +1355,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
@@ -2220,6 +2311,14 @@ impl App {
             let target=if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
             self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
         }
+        if let Some(bg) = env.backdrop {
+            for i in 0..3 {
+                self.backdrop_rgb[i] = anim::approach(self.backdrop_rgb[i], bg[i].clamp(0.0, 1.0), 2.4, dt);
+            }
+        }
+        let duck_target = if !self.open && (self.atomic_animating() || self.notice.is_some()) { 1.0 } else { 0.0 };
+        let duck_rate = if duck_target > self.notice_duck { 10.0 } else { 2.6 };
+        self.notice_duck = anim::approach(self.notice_duck, duck_target, duck_rate, dt);
         let smart_idle_show = env.idle_seconds.is_some_and(|s| s >= self.settings.solid_avoid_idle_secs as f64);
         let smart_minimal = self.settings.solid_avoid && env.smart_non_solid == Some(true) && !smart_idle_show;
         let browser_minimal=(self.settings.browser_minimal && self.browser_at_top) || smart_minimal;
@@ -3047,12 +3146,19 @@ impl App {
         let music_tint = music_playing.then(|| self.fluid.current_tint());
         let anim_t = if bar::animations_enabled() { self.t as f32 } else { 0.0 };
         if skin == model::Skin::Classic && (rect.height() >= 8.0 || grad_mode != model::AmbientGradient::Off) {
+            let bg_rgb = self.backdrop_rgb;
+            let bg_luma = (0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2]).clamp(0.0, 1.0);
+            let light_bg = smoothstep(0.30, 0.78, bg_luma);
+            let duck = self.notice_duck;
             if grad_mode != model::AmbientGradient::Off {
                 let alpha = if minimal {
                     236
                 } else if self.classic_live_blur {
                     let tint = if self.glass_tint > 0.0 { self.glass_tint.clamp(0.0, 1.0) } else { 0.45 };
-                    let raw = (72.0 + 76.0 * tint).round().clamp(76.0, 148.0) as u8;
+                    // 深底保持轻盈半透（~88..120），浅/白底平滑加深至深烟熏玻璃（~192..212），确保白字与流光清晰
+                    let base_a = (76.0 + 78.0 * tint).round();
+                    let min_a = lerp(84.0, 192.0, light_bg);
+                    let raw = base_a.max(min_a).clamp(84.0, 212.0) as u8;
                     (raw / 4) * 4
                 } else if pill {
                     246
@@ -3063,7 +3169,7 @@ impl App {
                 let expand = self.progress().clamp(0.0, 1.0);
                 let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
                     let base = classic_surface_color(x, y, w, h, ex, use_pill, alpha);
-                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint)
+                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
                 });
                 painter.add(egui::Shape::mesh(mesh));
             } else {
@@ -3072,7 +3178,7 @@ impl App {
             let expand=self.progress().clamp(0.0,1.0);
             if rect.height()>=10.0 && rect.width()>=20.0 {
                 let rim_alpha=if pill { 32 } else { (12.0 + 18.0 * expand).round() as u8 };
-                let rim=ambient_rim_color(rim_alpha, anim_t, grad_mode, expand, music_playing);
+                let rim=ambient_rim_color(rim_alpha, anim_t, grad_mode, expand, music_playing, bg_rgb, duck);
                 if pill {
                     let r=radius.min(rect.height().min(rect.width())*0.5);
                     painter.rect_stroke(rect,r,egui::Stroke::new(1.0_f32,rim),egui::StrokeKind::Inside);
@@ -3090,10 +3196,12 @@ impl App {
         }
         if grad_mode != model::AmbientGradient::Off {
             let base = self.glass_fill();
+            let bg_rgb = self.backdrop_rgb;
+            let duck = self.notice_duck;
             let use_pill = pill || minimal;
             let expand = self.progress().clamp(0.0, 1.0);
             let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
-                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint)
+                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
             });
             painter.add(egui::Shape::mesh(mesh));
             if skin.is_glass() && rect.height() >= 10.0 && rect.width() >= 20.0 {
