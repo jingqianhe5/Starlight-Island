@@ -288,46 +288,6 @@ fn ambient_gradient_blend(
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
-/// 玻璃描边随背景明暗与流动渐变同步呼吸着色；通知弹出时礼让为素净中性描边，不与通知光波冲突。
-fn ambient_rim_color(
-    base_alpha: u8,
-    t: f32,
-    mode: model::AmbientGradient,
-    expand: f32,
-    music_playing: bool,
-    backdrop_rgb: [f32; 3],
-    notice_duck: f32,
-) -> Color32 {
-    if mode == model::AmbientGradient::Off || notice_duck > 0.85 {
-        return Color32::from_white_alpha(base_alpha);
-    }
-    let yield_k = (1.0 - notice_duck.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    let bg_luma = (0.2126 * backdrop_rgb[0] + 0.7152 * backdrop_rgb[1] + 0.0722 * backdrop_rgb[2]).clamp(0.0, 1.0);
-    let light_bg = smoothstep(0.30, 0.78, bg_luma);
-    let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
-    let chroma_w = smoothstep(0.14, 0.44, bg_s);
-    let speed = if music_playing { 1.55 } else { 1.0 };
-    let ang = std::f32::consts::TAU * (t * speed * 0.24);
-    let base_h = if chroma_w > 0.01 {
-        (bg_h + 180.0).rem_euclid(360.0)
-    } else if mode == model::AmbientGradient::Aurora {
-        205.0
-    } else {
-        245.0
-    };
-    let col = hsl_to_rgb255(
-        base_h + 45.0 * ang.cos(),
-        lerp(0.55, 0.72, light_bg),
-        lerp(0.76, 0.46, light_bg),
-    );
-    let extra = lerp(lerp(28.0, 76.0, light_bg), lerp(10.0, 26.0, light_bg), expand) * yield_k;
-    let a = ((base_alpha as f32) + extra).round().clamp(0.0, 148.0) as u8;
-    let r = lerp(255.0, col[0], yield_k) as u8;
-    let g = lerp(255.0, col[1], yield_k) as u8;
-    let b = lerp(255.0, col[2], yield_k) as u8;
-    Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn build_shaded_body_mesh(
     rect: Rect,
@@ -3177,8 +3137,8 @@ impl App {
             }
             let expand=self.progress().clamp(0.0,1.0);
             if rect.height()>=10.0 && rect.width()>=20.0 {
-                let rim_alpha=if pill { 32 } else { (12.0 + 18.0 * expand).round() as u8 };
-                let rim=ambient_rim_color(rim_alpha, anim_t, grad_mode, expand, music_playing, bg_rgb, duck);
+                let rim_alpha=if pill { 24 } else { (10.0 + 16.0 * expand).round() as u8 };
+                let rim=Color32::from_white_alpha(rim_alpha);
                 if pill {
                     let r=radius.min(rect.height().min(rect.width())*0.5);
                     painter.rect_stroke(rect,r,egui::Stroke::new(1.0_f32,rim),egui::StrokeKind::Inside);
