@@ -307,10 +307,10 @@ fn ambient_gradient_blend(
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
-/// 整岛液态下载进度条着色：
-/// - 已知百分比时，整座岛从左到右液态填充（海青 → 翠绿），前沿自带柔和发光波峰，已填充区带轻柔流动波纹；
-/// - 未知总大小时，整座岛呈现平滑循环滑过的液态光浪；
-/// - 86×4.5px 遮挡缩小条变身高清迷你进度条；展开大卡片时自动收敛为淡雅背景微光，不干扰阅读。
+/// 整岛从左到右液态进度条着色（随背景明暗与色相自适应高对比）：
+/// - 左侧已填充区（0..progress）：清晰饱满的渐变色填充 + 持续从左向右扫过的流光波纹，明确预示「正在下载」；
+/// - 右侧未填充区（progress..1）：保持纯净深色透明底（待机极光已自动退让），交界处带一道清晰的竖向亮边；
+/// - 86×4.5px 遮挡缩小条变身 86×4.5px 迷你进度条；展开大卡片时自动淡化为微光不干扰阅读。
 #[allow(clippy::too_many_arguments)]
 fn download_progress_blend(
     base: Color32,
@@ -331,48 +331,65 @@ fn download_progress_blend(
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
     let bg_luma = (0.2126 * backdrop_rgb[0] + 0.7152 * backdrop_rgb[1] + 0.0722 * backdrop_rgb[2]).clamp(0.0, 1.0);
     let light_bg = smoothstep(0.30, 0.78, bg_luma);
+    let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
+    let chroma_w = smoothstep(0.16, 0.46, bg_s);
 
-    // 填充色：海青 → 翠绿（浅底略加深以保白字锐利清晰）
-    let c_left = [lerp(28.0, 18.0, light_bg), lerp(182.0, 142.0, light_bg), lerp(255.0, 224.0, light_bg)];
-    let c_right = [lerp(46.0, 24.0, light_bg), lerp(232.0, 186.0, light_bg), lerp(176.0, 146.0, light_bg)];
-    let grad_t = u.clamp(0.0, 1.0);
-    let mut fr = lerp(c_left[0], c_right[0], grad_t);
-    let mut fg = lerp(c_left[1], c_right[1], grad_t);
-    let mut fb = lerp(c_left[2], c_right[2], grad_t);
+    // 基础填充色：海青 → 翠绿；浅底自动加深饱和度保白字清晰，彩色背景向分裂互补色柔和偏转避免撞色。
+    let mut c_left = [lerp(24.0, 14.0, light_bg), lerp(188.0, 126.0, light_bg), lerp(255.0, 218.0, light_bg)];
+    let mut c_right = [lerp(44.0, 20.0, light_bg), lerp(234.0, 174.0, light_bg), lerp(178.0, 138.0, light_bg)];
+    if chroma_w > 0.01 {
+        let comp_l = lerp(0.60, 0.44, light_bg);
+        let comp_s = lerp(0.80, 0.84, light_bg);
+        let ca = hsl_to_rgb255(bg_h + 150.0, comp_s, comp_l);
+        let cb = hsl_to_rgb255(bg_h + 195.0, comp_s, (comp_l + 0.05).min(0.72));
+        let cw = chroma_w * 0.65;
+        for i in 0..3 {
+            c_left[i] = lerp(c_left[i], ca[i], cw);
+            c_right[i] = lerp(c_right[i], cb[i], cw);
+        }
+    }
+    let mut fr = lerp(c_left[0], c_right[0], u);
+    let mut fg = lerp(c_left[1], c_right[1], u);
+    let mut fb = lerp(c_left[2], c_right[2], u);
 
-    let (fill_mask, front_glow, shimmer) = if let Some(p) = progress {
+    let (fill_mask, front_edge, shimmer) = if let Some(p) = progress {
         let p = p.clamp(0.02, 1.0);
-        // 柔和抗锯齿液面前沿
-        let mask = smoothstep(p + 0.026, p - 0.016, u);
-        let front = (-( (u - p) / if minimal { 0.055 } else { 0.042 } ).powi(2)).exp();
-        // 已填充区域内部缓慢向右推进的微光波纹
-        let wave_x = ((t * 0.55).fract()) * p;
-        let sh = (-( (u - wave_x) / 0.14 ).powi(2)).exp() * mask;
-        (mask, front, sh)
+        // 清晰但不生硬的液面分界线：左侧=1.0（已填满），右侧=0.0（未填充暗底）
+        let mask = smoothstep(p + 0.016, p - 0.010, u);
+        // 交界处一道醒目的竖向亮边 + 柔和前缘辉光
+        let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.018 } ).powi(2)).exp();
+        let soft_halo = (-( (u - p) / if minimal { 0.08 } else { 0.048 } ).powi(2)).exp();
+        let edge = (sharp_edge * 0.85 + soft_halo * 0.35).min(1.0);
+        // 已填充区域内持续「从左向右」扫过的流光波纹，直观预示正在下载
+        let wave_x = ((t * 0.68).fract()) * (p + 0.16) - 0.08;
+        let sh = (-( (u - wave_x) / 0.13 ).powi(2)).exp() * mask;
+        (mask, edge, sh)
     } else {
-        // 未知总大小：柔和液态光带循环右扫
-        let cx = (t * 0.52).fract();
-        let d = (u - cx).abs().min(1.0 - (u - cx).abs());
-        let wave = (-(d / 0.22).powi(2)).exp();
-        let front = (-(d / 0.08).powi(2)).exp();
-        (wave * 0.85, front * 0.75, wave * 0.35)
+        // 未知总大小：清晰的从左向右循环进度推进动画
+        let p = (t * 0.45).fract();
+        let mask = smoothstep(p + 0.025, p - 0.015, u) * smoothstep((p - 0.42).max(0.0) - 0.06, (p - 0.42).max(0.0) + 0.08, u);
+        let edge = (-( (u - p) / 0.03 ).powi(2)).exp();
+        let sh = mask * 0.55;
+        (mask, edge, sh)
     };
 
-    // 垂直微立体感：上下沿略亮、中间略透
-    let v_depth = if minimal { 1.0 } else { 0.86 + 0.14 * (1.0 - (v * 2.0 - 1.0).abs()) };
-    let lift = 1.0 + 0.30 * front_glow + 0.18 * shimmer;
-    fr = (fr * lift).min(255.0);
-    fg = (fg * lift).min(255.0);
-    fb = (fb * lift).min(255.0);
+    // 高光抬升：交界竖向亮边 + 内部从左向右扫光
+    let lift = 1.0 + 0.45 * front_edge + 0.36 * shimmer;
+    fr = (fr * lift + 48.0 * front_edge + 32.0 * shimmer).min(255.0);
+    fg = (fg * lift + 56.0 * front_edge + 36.0 * shimmer).min(255.0);
+    fb = (fb * lift + 52.0 * front_edge + 34.0 * shimmer).min(255.0);
 
+    let v_depth = if minimal { 1.0 } else { 0.90 + 0.10 * (1.0 - (v * 2.0 - 1.0).abs()) };
     let state_gain = if minimal {
-        0.95
+        0.96
     } else {
-        lerp(0.60, 0.16, expand) * v_depth
+        lerp(0.76, 0.18, expand) * v_depth
     };
-    let mix_w = ((fill_mask * state_gain + front_glow * if minimal { 0.32 } else { 0.28 * lerp(1.0, 0.22, expand) }) * alpha_k).clamp(0.0, 0.96);
+    let edge_gain = if minimal { 0.42 } else { 0.46 * lerp(1.0, 0.22, expand) };
+    let mix_w = ((fill_mask * state_gain + front_edge * edge_gain) * alpha_k).clamp(0.0, 0.96);
 
     let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
+    // 未填充区域保持纯净深色底，已填充区按进度清晰高亮，分界一目了然
     let out_r = lerp(br as f32, fr, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_g = lerp(bg as f32, fg, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_b = lerp(bb as f32, fb, mix_w).round().clamp(0.0, 255.0) as u8;
@@ -1310,6 +1327,7 @@ pub struct App {
     pub(crate) resident: bar::Motion,
     pub(crate) resident_power: (Option<u8>,bool),
     pub(crate) dnd_slot_x: Option<f32>,
+    pub(crate) download_slot_x: Option<f32>,
 }
 
 impl App {
@@ -1450,7 +1468,7 @@ impl App {
             weather,
             weather_source,
             updates: crate::updates::State::load(model::config_dir().join("update-check.json")),
-            performance: Default::default(), resident: Default::default(), resident_power:(None,false), dnd_slot_x: None,
+            performance: Default::default(), resident: Default::default(), resident_power:(None,false), dnd_slot_x: None, download_slot_x: None,
         }
     }
 
@@ -2497,7 +2515,24 @@ impl App {
         if let Some(extra)=self.weather_pill_extra(&ctx){ layout.widen(bar::WEATHER,extra); }
         if !self.settings.show_clock {layout.hide_clock();}
         let dnd_active = self.settings.dnd && !self.side() && !self.compact_notices();
-        self.dnd_slot_x = layout.center_clock_with_tail(dnd_active.then_some(16.0));
+        let dl_active_slot = self.download.active.is_some() && !self.side() && !self.compact_notices();
+        let tail_w = match (dnd_active, dl_active_slot) {
+            (true, true) => Some(92.0),
+            (false, true) => Some(72.0),
+            (true, false) => Some(16.0),
+            (false, false) => None,
+        };
+        let tail_cx = layout.center_clock_with_tail(tail_w);
+        self.dnd_slot_x = match (dnd_active, dl_active_slot, tail_cx) {
+            (true, true, Some(tx)) => Some(tx - 38.0),
+            (true, false, Some(tx)) => Some(tx),
+            _ => None,
+        };
+        self.download_slot_x = match (dnd_active, dl_active_slot, tail_cx) {
+            (true, true, Some(tx)) => Some(tx + 10.0),
+            (false, true, Some(tx)) => Some(tx),
+            _ => None,
+        };
         if self.pet_enabled() {
             if let Some(a)=self.notice.as_ref().filter(|_|!self.compact_notices()&&!self.open){layout.x[bar::PET]=Some(22.0-(self.notice_size(a).0+self.pet_space())/2.0);}
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
@@ -2816,8 +2851,8 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),h+8.0)
         }else{None};
-        // 下载中 / 下载完成浮动胶囊（位于岛体正下方；极简细条或有其他底部提示时不叠放）。
-        let floating_download = if floating_toast.is_none() && !self.open && !minimal_pill {
+        // 下载完成提示（仅在下载刚结束的 8 秒内出现可点击定位条；下载进行中「下载中…」已融入岛内胶囊右侧，不额外挂下方小条）。
+        let floating_download = if floating_toast.is_none() && !self.open && !minimal_pill && self.download.active.is_none() {
             self.draw_download_floating_pill(ui, &painter, win, panel, cx, &mut cmds)
         } else {
             None
@@ -3265,7 +3300,8 @@ impl App {
             let bg_rgb = self.backdrop_rgb;
             let bg_luma = (0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2]).clamp(0.0, 1.0);
             let light_bg = smoothstep(0.30, 0.78, bg_luma);
-            let duck = self.notice_duck;
+            // 下载期间压低待机极光，让右侧未填充区呈现干净暗底，凸显从左到右的填充边界
+            let duck = self.notice_duck.max(dl_alpha);
             if grad_mode != model::AmbientGradient::Off || dl_alpha > 0.004 {
                 let alpha = if minimal {
                     236
@@ -3314,7 +3350,7 @@ impl App {
         if grad_mode != model::AmbientGradient::Off || dl_alpha > 0.004 {
             let base = self.glass_fill();
             let bg_rgb = self.backdrop_rgb;
-            let duck = self.notice_duck;
+            let duck = self.notice_duck.max(dl_alpha);
             let use_pill = pill || minimal;
             let expand = self.progress().clamp(0.0, 1.0);
             let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
@@ -3971,6 +4007,43 @@ impl App {
                         self.settings.dnd = false;
                         self.settings.save();
                     }
+                }
+            }
+            if let (Some(active), Some(x)) = (self.download.active.clone(), self.download_slot_x) {
+                let dx = local_cx + x;
+                let dots = match ((self.t * 2.2) as usize) % 3 {
+                    0 => "下载中.",
+                    1 => "下载中..",
+                    _ => "下载中...",
+                };
+                let label = match active.progress {
+                    Some(p) => format!("{dots} {}%", (p * 100.0).round() as u32),
+                    None => dots.to_string(),
+                };
+                let speed = crate::downloads::format_speed(active.speed_bps);
+                let tip = if speed.is_empty() {
+                    format!("正在下载：{}\n点击打开下载文件夹", active.name)
+                } else {
+                    format!("正在下载：{}\n速率：{speed}\n点击打开下载文件夹", active.name)
+                };
+                let hit = crate::quota_ui::bar_tooltip(
+                    c.hit(dx - 34.0, 4.0, 68.0, 22.0, "resident-download")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand),
+                    tip,
+                );
+                let k = c.press_scale(&hit, 0.03, 0.07);
+                let dc = c.scaled(dx, 15.0, k);
+                let pulse = 0.65 + 0.35 * ((self.t * 4.5).sin() as f32).abs();
+                let lw = dc.text_w(&label, size::TINY, W::Semibold);
+                dc.circle(dx - lw / 2.0 - 5.0, 15.0, 2.3 * (0.9 + 0.2 * pulse), Color32::from_rgba_unmultiplied(92, 244, 214, (255.0 * pulse) as u8));
+                dc.text(dx + 3.0, 18.6, &label, size::TINY, W::Semibold, theme::WHITE, H::Center);
+                if hit.clicked() {
+                    let target = if active.path.exists() {
+                        active.path
+                    } else {
+                        active.path.parent().map(PathBuf::from).unwrap_or(active.path)
+                    };
+                    self.pending.push(Cmd::Reveal(target));
                 }
             }
         }

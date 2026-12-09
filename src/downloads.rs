@@ -64,6 +64,24 @@ pub fn parse_temp_download(path: &Path) -> Option<(String, PathBuf)> {
     None
 }
 
+/// 读取标准 aria2 控制文件（`.aria2`）中的总字节数（v1 规范：2B version + 4B ext + 4B info_hash_len + hash + 4B piece_len + 8B total_length）。
+fn read_aria2_total(path: &Path) -> Option<u64> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("aria2")) {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 22 {
+        return None;
+    }
+    let hash_len = u32::from_be_bytes([data[6], data[7], data[8], data[9]]) as usize;
+    let off = 10usize.checked_add(hash_len)?.checked_add(4)?;
+    if data.len() < off + 8 {
+        return None;
+    }
+    let total = u64::from_be_bytes(data[off..off + 8].try_into().ok()?);
+    (total > 0).then_some(total)
+}
+
 /// 格式化下载速率（如 `12.4 MB/s` / `480 KB/s`）。
 pub fn format_speed(bps: f64) -> String {
     if bps <= 1.0 {
@@ -140,7 +158,13 @@ impl Scanner {
                 {
                     saw_crdownload = true;
                 }
-                active_keys.insert(path.clone(), (name, target, path, len, None));
+                let total = read_aria2_total(&path);
+                let effective_len = if total.is_some() {
+                    std::fs::metadata(&target).map(|m| m.len()).unwrap_or(len)
+                } else {
+                    len
+                };
+                active_keys.insert(path.clone(), (name, target, path, effective_len, total));
             }
         }
 
