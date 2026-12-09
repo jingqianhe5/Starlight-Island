@@ -352,56 +352,63 @@ fn download_progress_blend(
     let mut fg = lerp(c_left[1], c_right[1], u);
     let mut fb = lerp(c_left[2], c_right[2], u);
 
-    // 复刻通知来信同款「对称弧形双波峰流光脉冲」：从左端推出，沿已填充进度区向右舒展推进并在进度前沿自然溶散。
-    let cycle = (t / 1.55).fract();
-    let a_pow = cycle.powf(1.6);
-    let wp = a_pow / (a_pow + (1.0 - cycle).powf(1.6));
-    let wave_env = (cycle.powf(0.85) * (1.0 - cycle).powf(1.65) / (0.34_f32.powf(0.85) * 0.66_f32.powf(1.65))).clamp(0.0, 1.0);
+    // 单波峰柔和弧形暖橙脉冲（沿 HSL 色相环做青→金→深橙顺滑过渡，零灰褐脏边、尖端圆润不锋利）：
+    let cycle = (t / 1.60).fract();
+    let a_pow = cycle.powf(1.5);
+    let wp = a_pow / (a_pow + (1.0 - cycle).powf(1.5));
+    let wave_env = (cycle.powf(0.75) * (1.0 - cycle).powf(1.35) / (0.36_f32.powf(0.75) * 0.64_f32.powf(1.35))).clamp(0.0, 1.0);
+    // 圆润单弧波前（去掉锋利双波峰与锯齿波动，尖端呈柔和液滴弧度）
     let curve = if minimal {
         0.0
     } else {
-        0.052 * ((v - 0.5) * std::f32::consts::PI).cos() + 0.016 * (v * 7.5 - wp * 10.0).sin()
+        0.044 * ((v - 0.5) * std::f32::consts::PI).cos()
     };
 
-    let (fill_mask, front_edge, pulse_glow, pulse_white) = if let Some(p) = progress {
+    let (fill_mask, front_edge, pulse_t) = if let Some(p) = progress {
         let p = p.clamp(0.02, 1.0);
-        let mask = smoothstep(p + 0.016, p - 0.010, u);
-        let sharp_edge = (-( (u - p) / if minimal { 0.034 } else { 0.016 } ).powi(2)).exp();
-        let soft_halo = (-( (u - p) / if minimal { 0.075 } else { 0.045 } ).powi(2)).exp();
-        let edge = (sharp_edge * 0.90 + soft_halo * 0.32).min(1.0);
+        let mask = smoothstep(p + 0.018, p - 0.012, u);
+        let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.020 } ).powi(2)).exp();
+        let soft_halo = (-( (u - p) / if minimal { 0.080 } else { 0.052 } ).powi(2)).exp();
+        let edge = (sharp_edge * 0.85 + soft_halo * 0.35).min(1.0);
 
-        let front_s = lerp(0.02, p + 0.14, wp);
-        let crest1 = front_s + curve;
-        let crest2 = front_s - 0.13 + curve * 0.65;
-        let w1 = (-( (u - crest1) / if minimal { 0.085 } else { 0.068 } ).powi(2)).exp();
-        let w2 = 0.55 * (-( (u - crest2) / if minimal { 0.105 } else { 0.088 } ).powi(2)).exp();
-        let rim_v = if minimal { 1.0 } else { 0.48 + 0.52 * ((v - 0.5).abs() * 2.0).powf(1.35) };
-        let wake = smoothstep(crest1 + 0.04, crest1 - 0.22, u) * (1.0 - wp);
-        let glow = ((w1 * 0.62 + w2 * 0.32) * rim_v + wake * 0.16) * wave_env * mask;
-        let whi = (w1 * 0.65 * wave_env * mask).clamp(0.0, 0.72);
-        (mask, edge, glow.clamp(0.0, 1.0), whi)
+        let front_s = lerp(0.02, p + 0.10, wp);
+        let crest = front_s + curve;
+        // 宽柔和单峰钟形过渡，边缘自然融入青色底
+        let sigma = if minimal { 0.135 } else { 0.115 };
+        let w = (-( (u - crest) / sigma ).powi(2)).exp();
+        let pt = (w * wave_env * mask).clamp(0.0, 1.0);
+        (mask, edge, pt)
     } else {
-        let front_s = lerp(0.02, 1.18, wp);
-        let crest1 = front_s + curve;
-        let crest2 = front_s - 0.14 + curve * 0.65;
-        let w1 = (-( (u - crest1) / 0.075 ).powi(2)).exp();
-        let w2 = 0.55 * (-( (u - crest2) / 0.095 ).powi(2)).exp();
-        let rim_v = if minimal { 1.0 } else { 0.48 + 0.52 * ((v - 0.5).abs() * 2.0).powf(1.35) };
-        let mask = smoothstep(crest1 + 0.06, crest1 - 0.04, u) * smoothstep(crest2 - 0.18, crest2 + 0.04, u);
-        let glow = (w1 * 0.68 + w2 * 0.36) * rim_v * wave_env;
-        let whi = (w1 * 0.62 * wave_env).clamp(0.0, 0.72);
-        (mask, w1 * 0.7 * wave_env, glow.clamp(0.0, 1.0), whi)
+        let front_s = lerp(0.02, 1.15, wp);
+        let crest = front_s + curve;
+        let w = (-( (u - crest) / 0.125 ).powi(2)).exp();
+        let mask = smoothstep(crest + 0.10, crest - 0.06, u) * smoothstep(crest - 0.36, crest - 0.08, u);
+        (mask, w * 0.65 * wave_env, (w * wave_env).clamp(0.0, 1.0))
     };
 
-    // 同源高光提亮（完全复用通知流光的白亮波峰 + 边缘光晕质感，清透高级）
-    let glow_k = (pulse_glow * 0.78).clamp(0.0, 0.82);
-    fr = lerp(fr, (fr + 115.0).min(255.0), glow_k);
-    fg = lerp(fg, (fg + 115.0).min(255.0), glow_k);
-    fb = lerp(fb, (fb + 125.0).min(255.0), glow_k);
-    fr = lerp(fr, 255.0, pulse_white);
-    fg = lerp(fg, 255.0, pulse_white);
-    fb = lerp(fb, 255.0, pulse_white);
-    let edge_k = (front_edge * 0.68).clamp(0.0, 0.75);
+    // 沿 HSL 色相环平滑过渡：青绿底色 → 暖金过渡边 → 饱满深暖橙波心（彻底告别突兀感与灰褐脏边）
+    if pulse_t > 0.004 {
+        let (base_h, base_s, base_l) = rgb_to_hsl(fr / 255.0, fg / 255.0, fb / 255.0);
+        // 目标深暖橙（色相 ~24°），选择较短的暖金弧路径平滑绕行
+        let target_h = 24.0_f32;
+        let mut dh = target_h - base_h;
+        if dh > 180.0 {
+            dh -= 360.0;
+        } else if dh < -180.0 {
+            dh += 360.0;
+        }
+        let ease_p = smoothstep(0.0, 1.0, pulse_t);
+        let h_now = (base_h + dh * ease_p).rem_euclid(360.0);
+        let s_now = lerp(base_s.max(0.72), 0.96, ease_p);
+        let l_now = lerp(base_l, lerp(0.56, 0.48, light_bg), ease_p);
+        let col = hsl_to_rgb255(h_now, s_now, l_now);
+        // 边缘按 ease_p 平滑融进背景青色，中心达到饱满深橙
+        let blend_w = smoothstep(0.0, 0.85, pulse_t);
+        fr = lerp(fr, col[0], blend_w);
+        fg = lerp(fg, col[1], blend_w);
+        fb = lerp(fb, col[2], blend_w);
+    }
+    let edge_k = (front_edge * 0.62).clamp(0.0, 0.70);
     fr = lerp(fr, 224.0, edge_k);
     fg = lerp(fg, 252.0, edge_k);
     fb = lerp(fb, 255.0, edge_k);
