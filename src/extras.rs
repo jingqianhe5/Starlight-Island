@@ -150,8 +150,8 @@ fn notice_icon(c:&Card,x:f32,y:f32,a:&Alert) {
         },
         "专注计时"=>crate::paint::stopwatch(&c.scaled(x,y,0.65),x,y,8.0,0.0,theme::RED_TOP),
         "下载完成"=>{
-            c.circle(x,y,8.8,Color32::from_rgb(46,228,138));
-            crate::paint::check(c,x,y,6.0,1.0,1.7,Color32::BLACK);
+            c.circle(x,y,8.8,Color32::from_rgb(255,196,52));
+            crate::paint::check(c,x,y,6.0,1.0,1.7,Color32::from_rgb(24,18,8));
         },
         _=>crate::paint::bell(&c.scaled(x,y,1.7),x,y,theme::GRAY,0.0),
     }
@@ -1086,7 +1086,7 @@ pub(crate) fn alert_accent_color(a: &Alert) -> Color32 {
         "蓝牙设备" => if a.body.contains("已断开") { Color32::from_gray(170) } else { Color32::from_rgb(38, 148, 255) },
         "网络连接" => if a.body.contains("已连接") { Color32::from_rgb(52, 211, 153) } else { Color32::from_gray(175) },
         "专注计时" => Color32::from_rgb(255, 112, 74),
-        "下载完成" => Color32::from_rgb(48, 232, 142),
+        "下载完成" => Color32::from_rgb(255, 198, 56),
         _ => Color32::from_rgb(122, 198, 255),
     }
 }

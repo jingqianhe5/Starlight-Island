@@ -177,7 +177,7 @@ fn ambient_gradient_blend(
     if mode == model::AmbientGradient::Off {
         return base;
     }
-    let yield_k = if minimal { 1.0 } else { (1.0 - notice_duck.clamp(0.0, 1.0) * 0.94).clamp(0.06, 1.0) };
+    let yield_k = (1.0 - notice_duck.clamp(0.0, 1.0) * 0.94).clamp(0.06, 1.0);
     let tau = std::f32::consts::TAU;
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
     let beat = if music_playing {
@@ -292,11 +292,11 @@ fn ambient_gradient_blend(
         let comet_x = (flow * 0.44).fract();
         let d = (u - comet_x).abs().min(1.0 - (u - comet_x).abs());
         let crest = (-(d / 0.14).powi(2)).exp();
-        let boost = lerp(82.0, 56.0, light_bg);
+        let boost = lerp(82.0, 56.0, light_bg) * yield_k;
         gr = (gr + boost * crest).min(255.0);
         gg = (gg + boost * crest).min(255.0);
-        gb = (gb + (boost + 6.0) * crest).min(255.0);
-        mix_w = (mix_w + 0.18 * crest).min(0.96);
+        gb = (gb + (boost + 6.0 * yield_k) * crest).min(255.0);
+        mix_w = (mix_w + 0.18 * crest * yield_k).min(0.96);
     }
 
     let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
@@ -389,12 +389,26 @@ fn download_progress_blend(
     let mix_w = ((fill_mask * state_gain + front_edge * edge_gain) * alpha_k).clamp(0.0, 0.96);
 
     let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
+    if minimal {
+        // 86×4.5px 细条模式：未填充右侧保持深炭灰底轨，已填充左侧高饱和亮青→翠绿 + 亮白前沿光头，一眼看清进度！
+        let track_r = lerp(22.0, 34.0, light_bg);
+        let track_g = lerp(26.0, 38.0, light_bg);
+        let track_b = lerp(34.0, 48.0, light_bg);
+        let tr = lerp(br as f32, track_r, alpha_k);
+        let tg = lerp(bg as f32, track_g, alpha_k);
+        let tb = lerp(bb as f32, track_b, alpha_k);
+        let fill_k = (fill_mask * 0.98 * alpha_k).clamp(0.0, 1.0);
+        let tip_k = (front_edge * 0.85 * alpha_k).clamp(0.0, 1.0);
+        let r = lerp(lerp(tr, fr, fill_k), 245.0, tip_k).round().clamp(0.0, 255.0) as u8;
+        let g = lerp(lerp(tg, fg, fill_k), 255.0, tip_k).round().clamp(0.0, 255.0) as u8;
+        let b = lerp(lerp(tb, fb, fill_k), 252.0, tip_k).round().clamp(0.0, 255.0) as u8;
+        return Color32::from_rgba_unmultiplied(r, g, b, ba.max(244));
+    }
     // 未填充区域保持纯净深色底，已填充区按进度清晰高亮，分界一目了然
     let out_r = lerp(br as f32, fr, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_g = lerp(bg as f32, fg, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_b = lerp(bb as f32, fb, mix_w).round().clamp(0.0, 255.0) as u8;
-    let out_a = if minimal { ba.max(236) } else { ba };
-    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
+    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, ba)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2472,7 +2486,7 @@ impl App {
             if prev_notice.as_ref() != Some(&next_notice) {
                 let accent = crate::extras::alert_accent_color(a);
                 let strength = if a.title == "下载完成" {
-                    1.38
+                    1.75
                 } else if a.is_hud() && a.title != "电源已连接" && a.title != "蓝牙设备" {
                     0.72
                 } else {
