@@ -1247,7 +1247,7 @@ pub struct App {
     download_progress: anim::Spring,
     download_alpha: f32,
     download_completed_seq: u64,
-    download_done_banner: Option<(String, PathBuf, f64)>,
+    pub(crate) download_done_path: Option<PathBuf>,
     classic_live_blur:bool,
     pub(crate) fluid:crate::fluid::Fluid,
     pub(crate) fluid_origin:Pos2,
@@ -1433,7 +1433,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, download: Default::default(), download_monitor: None, download_progress: anim::Spring::from_response(0.0, 0.34, 0.90), download_alpha: 0.0, download_completed_seq: 0, download_done_banner: None, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, download: Default::default(), download_monitor: None, download_progress: anim::Spring::from_response(0.0, 0.34, 0.90), download_alpha: 0.0, download_completed_seq: 0, download_done_path: None, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
@@ -2418,12 +2418,10 @@ impl App {
         if let Some(done) = self.download.completed.clone() {
             if done.seq > self.download_completed_seq {
                 self.download_completed_seq = done.seq;
-                self.trigger_atomic_pulse(Color32::from_rgb(46, 232, 138), 1.15);
-                self.download_done_banner = Some((done.name, done.path, env.t + 8.0));
+                self.download_done_path = Some(done.path);
+                // 复用内置通知展开与全岛流光脉冲动效（翠绿主题，不额外挂下方小岛）
+                self.alert("下载完成", done.name, 3, false);
             }
-        }
-        if self.download_done_banner.as_ref().is_some_and(|(_, _, until)| env.t >= *until) {
-            self.download_done_banner = None;
         }
         let dl_active = self.download.active.is_some();
         self.download_alpha = anim::approach(self.download_alpha, if dl_active { 1.0 } else { 0.0 }, if dl_active { 7.5 } else { 4.0 }, dt);
@@ -2473,7 +2471,13 @@ impl App {
             let next_notice = (a.at, a.title.clone(), a.body.clone());
             if prev_notice.as_ref() != Some(&next_notice) {
                 let accent = crate::extras::alert_accent_color(a);
-                let strength = if a.is_hud() && a.title != "电源已连接" && a.title != "蓝牙设备" { 0.72 } else { 1.15 };
+                let strength = if a.title == "下载完成" {
+                    1.38
+                } else if a.is_hud() && a.title != "电源已连接" && a.title != "蓝牙设备" {
+                    0.72
+                } else {
+                    1.15
+                };
                 self.trigger_atomic_pulse(accent, strength);
                 if !self.open && bar::animations_enabled() {
                     self.w.vel += 140.0;
@@ -2851,12 +2855,6 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),h+8.0)
         }else{None};
-        // 下载完成提示（仅在下载刚结束的 8 秒内出现可点击定位条；下载进行中「下载中…」已融入岛内胶囊右侧，不额外挂下方小条）。
-        let floating_download = if floating_toast.is_none() && !self.open && !minimal_pill && self.download.active.is_none() {
-            self.draw_download_floating_pill(ui, &painter, win, panel, cx, &mut cmds)
-        } else {
-            None
-        };
         if (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
             self.input_field(ui, origin, &mut cmds);
         }
@@ -2922,7 +2920,6 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
-            if let Some(r)=floating_download {shapes.push(GlassShape::Round(rel(r),11.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         });
@@ -2952,7 +2949,7 @@ impl App {
         let ambient_gradient_active = self.settings.skin != model::Skin::Fluid
             && self.settings.ambient_gradient != model::AmbientGradient::Off
             && bar::animations_enabled();
-        let download_animating = (self.download.active.is_some() || self.download_alpha > 0.005 || self.download_done_banner.is_some())
+        let download_animating = (self.download.active.is_some() || self.download_alpha > 0.005)
             && bar::animations_enabled();
         let ambient = self.settings.skin == model::Skin::Fluid && self.fluid.animating()
             || ambient_gradient_active
@@ -2983,12 +2980,12 @@ impl App {
             });
         }
         FrameOut {
-            region: rel(floating_toast.into_iter().chain(floating_download).chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             hit: rel(next_hit),
             page_scroll_area:self.page_scroll_area.map(rel),
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(floating_download).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone:self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height())} else {Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0))})),
             expanded: self.open,
             editing: self.is_editing(),
@@ -4274,105 +4271,6 @@ impl App {
             CALENDAR_PAGE => self.page_calendar(c,env),
             _ => self.page_settings(c),
         }
-    }
-
-    fn draw_download_floating_pill(
-        &mut self,
-        ui: &egui::Ui,
-        _painter: &egui::Painter,
-        win: Rect,
-        panel: Rect,
-        cx: f32,
-        cmds: &mut Vec<Cmd>,
-    ) -> Option<Rect> {
-        let base_y = panel.bottom() + 6.0;
-        if let Some(active) = self.download.active.clone() {
-            let a = self.download_alpha.clamp(0.0, 1.0);
-            if a <= 0.02 {
-                return None;
-            }
-            let dots = match ((self.t * 2.2) as usize) % 3 {
-                0 => "下载中.",
-                1 => "下载中..",
-                _ => "下载中...",
-            };
-            let speed = crate::downloads::format_speed(active.speed_bps);
-            let mut label = match active.progress {
-                Some(p) => format!("{dots} {}%", (p * 100.0).round() as u32),
-                None => dots.to_string(),
-            };
-            if !speed.is_empty() {
-                label.push_str(" · ");
-                label.push_str(&speed);
-            }
-            if active.count > 1 {
-                label.push_str(&format!(" ({})", active.count));
-            }
-            let c = Card::new(ui, Pos2::new(cx - PW / 2.0, base_y), win).faded(a);
-            let lw = (c.text_w(&label, size::SMALL, W::Semibold) + 26.0).clamp(84.0, 260.0);
-            let x = PW / 2.0 - lw / 2.0;
-            let h = 21.0;
-            let r = c.hit(x, 0.0, lw, h, "floating-download")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let tip = if speed.is_empty() {
-                format!("正在下载：{}\n点击打开下载文件夹", active.name)
-            } else {
-                format!("正在下载：{}\n速率：{speed}\n点击打开下载文件夹", active.name)
-            };
-            let r = r.on_hover_text(tip);
-            let (hv, _) = c.hover_t(&r);
-            let k = c.press_scale(&r, 0.03, 0.06);
-            let bc = c.scaled(PW / 2.0, h / 2.0, k);
-            let bg = Color32::from_rgba_unmultiplied(18, 26, 36, (216.0 + 24.0 * hv) as u8);
-            bc.fill(x, 0.0, lw, h, h / 2.0, bg);
-            bc.stroke(x + 0.5, 0.5, lw - 1.0, h - 1.0, h / 2.0 - 0.5, 0.9, Color32::from_rgba_unmultiplied(72, 224, 212, (92.0 + 70.0 * hv) as u8));
-            let pulse = 0.65 + 0.35 * ((self.t * 4.5).sin() as f32).abs();
-            bc.circle(x + 11.0, h / 2.0, 2.7 * (0.9 + 0.2 * pulse), Color32::from_rgba_unmultiplied(64, 232, 206, (255.0 * pulse) as u8));
-            bc.text(x + 18.0, 14.2, &label, size::SMALL, W::Semibold, theme::WHITE, H::Left);
-            if r.clicked() {
-                let target = if active.path.exists() {
-                    active.path
-                } else {
-                    active.path.parent().map(PathBuf::from).unwrap_or(active.path)
-                };
-                cmds.push(Cmd::Reveal(target));
-            }
-            return Some(c.rect(x, 0.0, lw, h));
-        }
-
-        if let Some((name, path, until)) = self.download_done_banner.clone() {
-            let remain = (until - self.t) as f32;
-            if remain <= 0.0 {
-                self.download_done_banner = None;
-                return None;
-            }
-            let elapsed = (8.0 - remain).max(0.0);
-            let a = smoothstep(0.0, 0.22, elapsed) * smoothstep(0.0, 0.45, remain);
-            let rise = (1.0 - anim::ease_out_cubic((elapsed / 0.28).min(1.0))) * 5.0;
-            let c = Card::new(ui, Pos2::new(cx - PW / 2.0, base_y + rise), win).faded(a);
-            let short = c.fit(&name, size::SMALL, W::Semibold, 168.0);
-            let label = format!("下载完成：{short}");
-            let lw = (c.text_w(&label, size::SMALL, W::Semibold) + 28.0).clamp(112.0, 290.0);
-            let x = PW / 2.0 - lw / 2.0;
-            let h = 22.0;
-            let r = c.hit(x, 0.0, lw, h, "floating-download-done")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{name}\n点击在资源管理器中定位文件"));
-            let (hv, _) = c.hover_t(&r);
-            let k = c.press_scale(&r, 0.03, 0.06);
-            let bc = c.scaled(PW / 2.0, h / 2.0, k);
-            bc.fill(x, 0.0, lw, h, h / 2.0, Color32::from_rgba_unmultiplied(18, 34, 28, (224.0 + 20.0 * hv) as u8));
-            bc.stroke(x + 0.5, 0.5, lw - 1.0, h - 1.0, h / 2.0 - 0.5, 0.9, Color32::from_rgba_unmultiplied(64, 232, 152, (118.0 + 70.0 * hv) as u8));
-            bc.circle(x + 11.5, h / 2.0, 3.0, Color32::from_rgb(56, 232, 146));
-            bc.text(x + 19.0, 14.8, &label, size::SMALL, W::Semibold, theme::WHITE, H::Left);
-            if r.clicked() {
-                cmds.push(Cmd::Reveal(path));
-                self.download_done_banner = None;
-            }
-            return Some(c.rect(x, 0.0, lw, h));
-        }
-
-        None
     }
 
     fn toast_layer(&mut self, c: &Card, base_y:f32)->Option<Rect> {

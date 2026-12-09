@@ -149,6 +149,10 @@ fn notice_icon(c:&Card,x:f32,y:f32,a:&Alert) {
             crate::calendar_ui::source_icon(c,source,x-14.0,y-14.0,28.0);
         },
         "专注计时"=>crate::paint::stopwatch(&c.scaled(x,y,0.65),x,y,8.0,0.0,theme::RED_TOP),
+        "下载完成"=>{
+            c.circle(x,y,8.8,Color32::from_rgb(46,228,138));
+            crate::paint::check(c,x,y,6.0,1.0,1.7,Color32::BLACK);
+        },
         _=>crate::paint::bell(&c.scaled(x,y,1.7),x,y,theme::GRAY,0.0),
     }
 }
@@ -679,13 +683,21 @@ impl App {
                 nc.centered_text(HUD_W-16.0,19.0,&nc.fit(body,10.5,W::Regular,92.0),10.5,W::Regular,if a.title=="大写锁定"&&a.body=="已开启"||a.title=="网络连接"&&a.body.contains("已连接"){theme::GREEN}else{theme::GRAY},H::Right);
             }
         } else {
-            let is_focus=a.page==1;let is_power=a.title=="电量偏低";
+            let is_focus=a.page==1;let is_power=a.title=="电量偏低";let is_download=a.title=="下载完成";
             notice_icon(&nc,22.0,22.0,a);
             nc.centered_text(43.0,14.0,&nc.fit(&a.title,11.0,W::Semibold,195.0),11.0,W::Semibold,theme::WHITE,H::Left);
             nc.centered_text(43.0,30.0,&nc.fit(&a.body,10.5,W::Regular,195.0),10.5,W::Regular,theme::GRAY,H::Left);
-            let label=if is_focus{"开始"}else if is_power{"知道了"}else{"查看"};
+            let label=if is_download{"打开"}else if is_focus{"开始"}else if is_power{"知道了"}else{"查看"};
             if notice_button(&nc,257.0,12.0,60.0,label,"notice-action"){
-                self.notice=None;if is_power{return;}if is_focus{self.pomo.running=true;}else if a.page<PAGE_NAMES.len(){
+                self.notice=None;
+                if is_download {
+                    if let Some(path) = self.download_done_path.clone() {
+                        let target = if path.exists() { path } else { path.parent().map(std::path::PathBuf::from).unwrap_or(path) };
+                        self.pending.push(Cmd::Reveal(target));
+                    }
+                    return;
+                }
+                if is_power{return;}if is_focus{self.pomo.running=true;}else if a.page<PAGE_NAMES.len(){
                     self.show_page(a.page);
                     if let Some(id) = &a.todo_id {
                         if self.vivo_todos.enabled() {
@@ -1074,6 +1086,7 @@ pub(crate) fn alert_accent_color(a: &Alert) -> Color32 {
         "蓝牙设备" => if a.body.contains("已断开") { Color32::from_gray(170) } else { Color32::from_rgb(38, 148, 255) },
         "网络连接" => if a.body.contains("已连接") { Color32::from_rgb(52, 211, 153) } else { Color32::from_gray(175) },
         "专注计时" => Color32::from_rgb(255, 112, 74),
+        "下载完成" => Color32::from_rgb(48, 232, 142),
         _ => Color32::from_rgb(122, 198, 255),
     }
 }
