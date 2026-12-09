@@ -360,24 +360,34 @@ fn download_progress_blend(
         let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.018 } ).powi(2)).exp();
         let soft_halo = (-( (u - p) / if minimal { 0.08 } else { 0.048 } ).powi(2)).exp();
         let edge = (sharp_edge * 0.85 + soft_halo * 0.35).min(1.0);
-        // 已填充区域内持续「从左向右」扫过的流光波纹，直观预示正在下载
-        let wave_x = ((t * 0.68).fract()) * (p + 0.16) - 0.08;
-        let sh = (-( (u - wave_x) / 0.13 ).powi(2)).exp() * mask;
+        // 已填充区域内持续「从左向右」扫过的暖橙高能脉冲（周期 ~1.25s），与青绿底色形成强烈冷暖对比，一眼可见正在下载！
+        let wave_x = ((t * 0.80).fract()) * (p + 0.14) - 0.07;
+        let pulse_w = if minimal { 0.11 } else { 0.095 };
+        let sh = (-( (u - wave_x) / pulse_w ).powi(2)).exp() * mask;
         (mask, edge, sh)
     } else {
-        // 未知总大小：清晰的从左向右循环进度推进动画
-        let p = (t * 0.45).fract();
+        // 未知总大小：清晰的从左向右循环进度推进 + 暖橙高能脉冲
+        let p = (t * 0.55).fract();
         let mask = smoothstep(p + 0.025, p - 0.015, u) * smoothstep((p - 0.42).max(0.0) - 0.06, (p - 0.42).max(0.0) + 0.08, u);
         let edge = (-( (u - p) / 0.03 ).powi(2)).exp();
-        let sh = mask * 0.55;
+        let sh = (-( (u - p) / 0.09 ).powi(2)).exp() * mask;
         (mask, edge, sh)
     };
 
-    // 高光抬升：交界竖向亮边 + 内部从左向右扫光
-    let lift = 1.0 + 0.45 * front_edge + 0.36 * shimmer;
-    fr = (fr * lift + 48.0 * front_edge + 32.0 * shimmer).min(255.0);
-    fg = (fg * lift + 56.0 * front_edge + 36.0 * shimmer).min(255.0);
-    fb = (fb * lift + 52.0 * front_edge + 34.0 * shimmer).min(255.0);
+    // 高光抬升：交界竖向亮边 + 内部从左向右暖橙高能脉冲（冷青绿底 + 暖橙流光波，类似高性能模式动感）
+    let lift = 1.0 + 0.42 * front_edge;
+    fr = (fr * lift + 46.0 * front_edge).min(255.0);
+    fg = (fg * lift + 52.0 * front_edge).min(255.0);
+    fb = (fb * lift + 50.0 * front_edge).min(255.0);
+    if shimmer > 0.005 {
+        let pulse_r = 255.0;
+        let pulse_g = lerp(154.0, 124.0, light_bg);
+        let pulse_b = lerp(48.0, 28.0, light_bg);
+        let pw = (shimmer * 0.88).clamp(0.0, 0.90);
+        fr = lerp(fr, pulse_r, pw);
+        fg = lerp(fg, pulse_g, pw);
+        fb = lerp(fb, pulse_b, pw);
+    }
 
     let v_depth = if minimal { 1.0 } else { 0.90 + 0.10 * (1.0 - (v * 2.0 - 1.0).abs()) };
     let state_gain = if minimal {
