@@ -9833,6 +9833,168 @@ fn custom_readme_gallery_v2() {
     }
 }
 
+/// 为 README 生成「整岛下载进度条 + 86×4.5px 缩小进度条 + 暖金下载完成通知」实录动图帧序列。
+#[ignore]
+#[test]
+fn custom_readme_download_gif() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::bar_layout::force_animations_for_test(true);
+    let dest = std::path::PathBuf::from(std::env::var_os("DAOZAI_README_PREVIEW_DIR").expect("需指定输出目录"));
+    std::fs::create_dir_all(&dest).unwrap();
+    let ppp = 2.0;
+
+    let render_crop_bg = |h: &mut H, raster: &mut crate::preview_raster::Raster, crop_w: f32, crop_h: f32, out: &std::path::Path, bg: [f32; 3], smart_non_solid: Option<bool>| {
+        h.t += 1.0 / 60.0;
+        let env = Env {
+            t: h.t,
+            clock: "14:46:20".into(),
+            today: "2026-12-09".into(),
+            date: "12月9日 周三".into(),
+            cursor: None,
+            bt_ready: true,
+            glass_blur: true,
+            backdrop: Some(bg),
+            smart_non_solid,
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
+            time: Some(h.t),
+            focused: true,
+            events: Vec::new(),
+            viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() })).collect(),
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let output = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                let win = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIN_W, WIN_H));
+                app.frame(ui, win, &env);
+            });
+        });
+        raster.update_textures(&output.textures_delta);
+        let primitives = h.ctx.tessellate(output.shapes, output.pixels_per_point);
+        raster.buf.fill([bg[0], bg[1], bg[2], 1.0]);
+        raster.draw(&primitives, output.pixels_per_point);
+        let mut rgba = Vec::new();
+        raster.to_rgba8(&mut rgba);
+        let full = image::RgbaImage::from_raw((crate::app::CANVAS_W * ppp) as u32, (WIN_H * ppp) as u32, rgba).unwrap();
+        let x0 = ((WIN_W / 2.0 - crop_w / 2.0) * ppp).round() as u32;
+        image::imageops::crop_imm(&full, x0, 0, (crop_w * ppp) as u32, (crop_h * ppp) as u32).to_image().save(out).unwrap();
+        raster.free_textures(&output.textures_delta);
+    };
+
+    let step_bg = |h: &mut H, bg: [f32; 3], smart_non_solid: Option<bool>| {
+        h.t += 1.0 / 60.0;
+        let env = Env {
+            t: h.t,
+            clock: "14:46:20".into(),
+            today: "2026-12-09".into(),
+            date: "12月9日 周三".into(),
+            cursor: None,
+            bt_ready: true,
+            glass_blur: true,
+            backdrop: Some(bg),
+            smart_non_solid,
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
+            time: Some(h.t),
+            focused: true,
+            events: Vec::new(),
+            ..Default::default()
+        };
+        let app = &mut h.app;
+        let _ = h.ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                let win = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIN_W, WIN_H));
+                app.frame(ui, win, &env);
+            });
+        });
+    };
+
+    let mut h = H::new();
+    h.app.settings.skin = crate::model::Skin::Classic;
+    h.app.settings.island_shape = crate::model::IslandShape::Pill;
+    h.app.settings.ambient_gradient = crate::model::AmbientGradient::Aurora;
+    h.app.settings.pet = false;
+    h.app.settings.show_battery = false;
+    h.app.settings.show_performance = true;
+    h.app.settings.performance_bar = crate::performance::BarStyle::Custom;
+    h.app.settings.performance_metrics = 5;
+    h.app.settings.solid_avoid = true;
+    h.app.performance.latest.cpu = Some(19.0);
+    h.app.performance.latest.memory = Some((11_200_000_000, 16_428_249_907));
+
+    let bg = [0.09, 0.11, 0.15];
+    let crop_w = 460.0;
+    let crop_h = 84.0;
+    for _ in 0..45 { step_bg(&mut h, bg, Some(false)); }
+    let mut raster = feature_raster();
+    let mut idx = 0usize;
+
+    let set_dl = |h: &mut H, pct: f32| {
+        let total = 128_000_000u64;
+        h.app.download.active = Some(crate::downloads::ActiveDownload {
+            name: "Starlight-Release-Pack.zip".into(),
+            path: std::path::PathBuf::from(r"C:\Users\Demo\Downloads\Starlight-Release-Pack.zip"),
+            received: (total as f32 * pct.clamp(0.0, 1.0)) as u64,
+            total: Some(total),
+            speed_bps: 18_500_000.0,
+            progress: Some(pct.clamp(0.0, 1.0)),
+            count: 1,
+        });
+    };
+
+    // 1) 待机微停（6 帧）
+    for _ in 0..6 {
+        for _ in 0..2 { step_bg(&mut h, bg, Some(false)); }
+        render_crop_bg(&mut h, &mut raster, crop_w, crop_h, &dest.join(format!("dl_{idx:03}.png")), bg, Some(false));
+        idx += 1;
+    }
+
+    // 2) 正常胶囊下载 4% -> 62%（62 帧，展示深蓝液态进度填充 + 冰白电光青高能脉冲 + 岛内下载中百分比）
+    for i in 0..62 {
+        let pct = 0.04 + (0.62 - 0.04) * (i as f32 / 61.0);
+        set_dl(&mut h, pct);
+        for _ in 0..2 { step_bg(&mut h, bg, Some(false)); }
+        render_crop_bg(&mut h, &mut raster, crop_w, crop_h, &dest.join(format!("dl_{idx:03}.png")), bg, Some(false));
+        idx += 1;
+    }
+
+    // 3) 触发遮挡缩小成 86×4.5px 高对比细条进度 62% -> 82%（34 帧）
+    for i in 0..34 {
+        let pct = 0.62 + (0.82 - 0.62) * (i as f32 / 33.0);
+        set_dl(&mut h, pct);
+        for _ in 0..2 { step_bg(&mut h, bg, Some(true)); }
+        render_crop_bg(&mut h, &mut raster, crop_w, crop_h, &dest.join(format!("dl_{idx:03}.png")), bg, Some(true));
+        idx += 1;
+    }
+
+    // 4) 恢复正常胶囊 82% -> 100%（24 帧）
+    for i in 0..24 {
+        let pct = 0.82 + (1.0 - 0.82) * (i as f32 / 23.0);
+        set_dl(&mut h, pct);
+        for _ in 0..2 { step_bg(&mut h, bg, Some(false)); }
+        render_crop_bg(&mut h, &mut raster, crop_w, crop_h, &dest.join(format!("dl_{idx:03}.png")), bg, Some(false));
+        idx += 1;
+    }
+
+    // 5) 下载完成：触发原生通知展开 + 暖金流光脉冲 + 一键「打开」（48 帧）
+    h.app.download.active = None;
+    h.app.download.completed = Some(crate::downloads::CompletedDownload {
+        name: "Starlight-Release-Pack.zip".into(),
+        path: std::path::PathBuf::from(r"C:\Users\Demo\Downloads\Starlight-Release-Pack.zip"),
+        seq: 1,
+    });
+    for _ in 0..48 {
+        for _ in 0..2 { step_bg(&mut h, bg, Some(false)); }
+        render_crop_bg(&mut h, &mut raster, crop_w, crop_h, &dest.join(format!("dl_{idx:03}.png")), bg, Some(false));
+        idx += 1;
+    }
+}
+
 /// 设置页的 AI 额度账号默认收起成一行；需要检查明细的测试先把所有账号展开。
 pub(crate) fn open_quota_details(h:&H){
     for account in &h.app.quota.config.accounts {h.ctx.data_mut(|d|d.insert_temp(egui::Id::new(("quota-account-open",account.id.clone())),true));}
