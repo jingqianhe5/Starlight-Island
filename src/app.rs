@@ -334,15 +334,14 @@ fn download_progress_blend(
     let (bg_h, bg_s, _) = rgb_to_hsl(backdrop_rgb[0], backdrop_rgb[1], backdrop_rgb[2]);
     let chroma_w = smoothstep(0.16, 0.46, bg_s);
 
-    // 深邃宝蓝 → 海青液态底色（刻意压低底面亮度，把高光留给脉冲波峰，既高级又让脉冲反差拉满；
-    // 绝不跨色相强拼互补色，彻底杜绝灰褐脏边或荧光黄绿杂色）。
-    let mut c_left = [lerp(20.0, 14.0, light_bg), lerp(96.0, 80.0, light_bg), lerp(228.0, 202.0, light_bg)];
-    let mut c_right = [lerp(24.0, 16.0, light_bg), lerp(164.0, 134.0, light_bg), lerp(242.0, 214.0, light_bg)];
+    // 深邃宝蓝 → 海青液态底色（刻意压深底面，让高能亮波在半透玻璃上拉出 4× 明暗反差，零杂色）。
+    let mut c_left = [lerp(14.0, 12.0, light_bg), lerp(74.0, 68.0, light_bg), lerp(198.0, 184.0, light_bg)];
+    let mut c_right = [lerp(18.0, 14.0, light_bg), lerp(136.0, 118.0, light_bg), lerp(224.0, 202.0, light_bg)];
     if chroma_w > 0.01 {
-        let comp_l = lerp(0.46, 0.38, light_bg);
-        let comp_s = lerp(0.78, 0.82, light_bg);
+        let comp_l = lerp(0.42, 0.36, light_bg);
+        let comp_s = lerp(0.80, 0.84, light_bg);
         let ca = hsl_to_rgb255(bg_h + 165.0, comp_s, comp_l);
-        let cb = hsl_to_rgb255(bg_h + 195.0, comp_s, (comp_l + 0.08).min(0.62));
+        let cb = hsl_to_rgb255(bg_h + 195.0, comp_s, (comp_l + 0.08).min(0.58));
         let cw = chroma_w * 0.55;
         for i in 0..3 {
             c_left[i] = lerp(c_left[i], ca[i], cw);
@@ -353,67 +352,65 @@ fn download_progress_blend(
     let mut fg = lerp(c_left[1], c_right[1], u);
     let mut fb = lerp(c_left[2], c_right[2], u);
 
-    // 同色系「深蓝玻璃 + 冰青亮白液态波」：宽柔钟形边缘自然融进底色，中心高亮清晰，零杂色、零突兀边界。
-    let cycle = (t / 1.48).fract();
-    let a_pow = cycle.powf(1.45);
-    let wp = a_pow / (a_pow + (1.0 - cycle).powf(1.45));
-    let wave_env = (cycle.powf(0.70) * (1.0 - cycle).powf(1.25) / (0.36_f32.powf(0.70) * 0.64_f32.powf(1.25))).clamp(0.0, 1.0);
-    // 圆润单弧波前
+    // 高动感单弧液态脉冲（周期 ~1.05s，波峰同步抬升不透明度至 ~248，在半透玻璃上真正「发亮推进」）：
+    let cycle = (t / 1.05).fract();
+    let a_pow = cycle.powf(1.35);
+    let wp = a_pow / (a_pow + (1.0 - cycle).powf(1.35));
+    let wave_env = (cycle.powf(0.55) * (1.0 - cycle).powf(1.05) / (0.34_f32.powf(0.55) * 0.66_f32.powf(1.05))).clamp(0.0, 1.0);
     let curve = if minimal {
         0.0
     } else {
-        0.042 * ((v - 0.5) * std::f32::consts::PI).cos()
+        0.045 * ((v - 0.5) * std::f32::consts::PI).cos()
     };
 
     let (fill_mask, front_edge, wave_outer, wave_inner) = if let Some(p) = progress {
         let p = p.clamp(0.02, 1.0);
-        // 柔和羽化的液面分界线
-        let mask = smoothstep(p + 0.026, p - 0.016, u);
-        let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.022 } ).powi(2)).exp();
-        let soft_halo = (-( (u - p) / if minimal { 0.085 } else { 0.058 } ).powi(2)).exp();
-        let edge = (sharp_edge * 0.78 + soft_halo * 0.35).min(1.0);
+        let mask = smoothstep(p + 0.024, p - 0.014, u);
+        let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.020 } ).powi(2)).exp();
+        let soft_halo = (-( (u - p) / if minimal { 0.085 } else { 0.054 } ).powi(2)).exp();
+        let edge = (sharp_edge * 0.88 + soft_halo * 0.38).min(1.0);
 
-        let front_s = lerp(-0.04, p + 0.08, wp);
+        let front_s = lerp(-0.04, p + 0.06, wp);
         let crest = front_s + curve;
-        let outer = (-( (u - crest) / if minimal { 0.16 } else { 0.145 } ).powi(2)).exp() * wave_env * mask;
-        let inner = (-( (u - crest) / if minimal { 0.075 } else { 0.062 } ).powi(2)).exp() * wave_env * mask;
+        let outer = (-( (u - crest) / if minimal { 0.16 } else { 0.135 } ).powi(2)).exp() * wave_env * mask;
+        let inner = (-( (u - crest) / if minimal { 0.072 } else { 0.055 } ).powi(2)).exp() * wave_env * mask;
         (mask, edge, outer.clamp(0.0, 1.0), inner.clamp(0.0, 1.0))
     } else {
         let front_s = lerp(-0.04, 1.12, wp);
         let crest = front_s + curve;
-        let outer = (-( (u - crest) / 0.15 ).powi(2)).exp() * wave_env;
-        let inner = (-( (u - crest) / 0.065 ).powi(2)).exp() * wave_env;
+        let outer = (-( (u - crest) / 0.145 ).powi(2)).exp() * wave_env;
+        let inner = (-( (u - crest) / 0.060 ).powi(2)).exp() * wave_env;
         let mask = smoothstep(crest + 0.12, crest - 0.06, u) * smoothstep(crest - 0.38, crest - 0.08, u);
-        (mask, inner * 0.65, outer.clamp(0.0, 1.0), inner.clamp(0.0, 1.0))
+        (mask, inner * 0.72, outer.clamp(0.0, 1.0), inner.clamp(0.0, 1.0))
     };
 
-    // 纯净光学高光叠加：外层冰青辉光（柔顺融边）→ 内核珠白亮光（醒目清透，零杂色）
-    let outer_k = smoothstep(0.0, 1.0, wave_outer) * 0.72;
-    fr = lerp(fr, 84.0, outer_k);
-    fg = lerp(fg, 224.0, outer_k);
+    // 纯净光学高光叠加：外层电光冰青辉光（柔顺融边）→ 内核高能纯亮白青（4× 亮度反差）
+    let outer_k = smoothstep(0.0, 1.0, wave_outer) * 0.86;
+    fr = lerp(fr, 76.0, outer_k);
+    fg = lerp(fg, 232.0, outer_k);
     fb = lerp(fb, 255.0, outer_k);
-    let inner_k = smoothstep(0.0, 1.0, wave_inner) * 0.78;
-    fr = lerp(fr, 214.0, inner_k);
-    fg = lerp(fg, 248.0, inner_k);
+    let inner_k = smoothstep(0.0, 1.0, wave_inner) * 0.94;
+    fr = lerp(fr, 242.0, inner_k);
+    fg = lerp(fg, 252.0, inner_k);
     fb = lerp(fb, 255.0, inner_k);
 
-    let edge_k = (front_edge * 0.65).clamp(0.0, 0.72);
-    fr = lerp(fr, 184.0, edge_k);
-    fg = lerp(fg, 242.0, edge_k);
+    let edge_k = (front_edge * 0.78).clamp(0.0, 0.84);
+    fr = lerp(fr, 210.0, edge_k);
+    fg = lerp(fg, 248.0, edge_k);
     fb = lerp(fb, 255.0, edge_k);
 
     let v_depth = if minimal { 1.0 } else { 0.90 + 0.10 * (1.0 - (v * 2.0 - 1.0).abs()) };
     let state_gain = if minimal {
         0.96
     } else {
-        lerp(0.76, 0.18, expand) * v_depth
+        lerp(0.84, 0.18, expand) * v_depth
     };
-    let edge_gain = if minimal { 0.42 } else { 0.46 * lerp(1.0, 0.22, expand) };
-    let mix_w = ((fill_mask * state_gain + front_edge * edge_gain) * alpha_k).clamp(0.0, 0.96);
+    let edge_gain = if minimal { 0.45 } else { 0.56 * lerp(1.0, 0.22, expand) };
+    let mix_w = ((fill_mask * state_gain + front_edge * edge_gain + wave_inner * 0.25 * lerp(1.0, 0.2, expand)) * alpha_k).clamp(0.0, 0.98);
 
     let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
     if minimal {
-        // 86×4.5px 细条模式：未填充右侧保持深炭灰底轨，已填充左侧高饱和亮青→翠绿 + 亮白前沿光头，一眼看清进度！
+        // 86×4.5px 细条模式：未填充右侧保持深炭灰底轨，已填充左侧高饱和深宝蓝→电光冰青脉冲 + 亮白前沿光头
         let track_r = lerp(22.0, 34.0, light_bg);
         let track_g = lerp(26.0, 38.0, light_bg);
         let track_b = lerp(34.0, 48.0, light_bg);
@@ -421,17 +418,19 @@ fn download_progress_blend(
         let tg = lerp(bg as f32, track_g, alpha_k);
         let tb = lerp(bb as f32, track_b, alpha_k);
         let fill_k = (fill_mask * 0.98 * alpha_k).clamp(0.0, 1.0);
-        let tip_k = (front_edge * 0.85 * alpha_k).clamp(0.0, 1.0);
-        let r = lerp(lerp(tr, fr, fill_k), 245.0, tip_k).round().clamp(0.0, 255.0) as u8;
+        let tip_k = (front_edge * 0.88 * alpha_k).clamp(0.0, 1.0);
+        let r = lerp(lerp(tr, fr, fill_k), 248.0, tip_k).round().clamp(0.0, 255.0) as u8;
         let g = lerp(lerp(tg, fg, fill_k), 255.0, tip_k).round().clamp(0.0, 255.0) as u8;
-        let b = lerp(lerp(tb, fb, fill_k), 252.0, tip_k).round().clamp(0.0, 255.0) as u8;
-        return Color32::from_rgba_unmultiplied(r, g, b, ba.max(244));
+        let b = lerp(lerp(tb, fb, fill_k), 255.0, tip_k).round().clamp(0.0, 255.0) as u8;
+        return Color32::from_rgba_unmultiplied(r, g, b, ba.max(246));
     }
-    // 未填充区域保持纯净深色底，已填充区按进度清晰高亮，分界一目了然
+    // 关键光学增强：波峰与进度前沿处动态抬升不透明度，让高光波在半透毛玻璃上真正「发亮疾驰」！
     let out_r = lerp(br as f32, fr, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_g = lerp(bg as f32, fg, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_b = lerp(bb as f32, fb, mix_w).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, ba)
+    let alpha_boost = (wave_outer * 64.0 + wave_inner * 128.0 + front_edge * 72.0) * alpha_k * lerp(1.0, 0.15, expand);
+    let out_a = ((ba as f32) + alpha_boost).round().clamp(ba as f32, 248.0) as u8;
+    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
 #[allow(clippy::too_many_arguments)]
