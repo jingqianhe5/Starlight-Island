@@ -352,42 +352,50 @@ fn download_progress_blend(
     let mut fg = lerp(c_left[1], c_right[1], u);
     let mut fb = lerp(c_left[2], c_right[2], u);
 
-    let (fill_mask, front_edge, shimmer) = if let Some(p) = progress {
+    let (fill_mask, front_edge, sheen_halo, sheen_core) = if let Some(p) = progress {
         let p = p.clamp(0.02, 1.0);
         // 清晰但不生硬的液面分界线：左侧=1.0（已填满），右侧=0.0（未填充暗底）
         let mask = smoothstep(p + 0.016, p - 0.010, u);
-        // 交界处一道醒目的竖向亮边 + 柔和前缘辉光
-        let sharp_edge = (-( (u - p) / if minimal { 0.036 } else { 0.018 } ).powi(2)).exp();
-        let soft_halo = (-( (u - p) / if minimal { 0.08 } else { 0.048 } ).powi(2)).exp();
-        let edge = (sharp_edge * 0.85 + soft_halo * 0.35).min(1.0);
-        // 已填充区域内持续「从左向右」扫过的暖橙高能脉冲（周期 ~1.25s），与青绿底色形成强烈冷暖对比，一眼可见正在下载！
-        let wave_x = ((t * 0.80).fract()) * (p + 0.14) - 0.07;
-        let pulse_w = if minimal { 0.11 } else { 0.095 };
-        let sh = (-( (u - wave_x) / pulse_w ).powi(2)).exp() * mask;
-        (mask, edge, sh)
+        // 交界处一道清透的液面弯月亮边 + 柔和前缘辉光
+        let sharp_edge = (-( (u - p) / if minimal { 0.034 } else { 0.016 } ).powi(2)).exp();
+        let soft_halo = (-( (u - p) / if minimal { 0.075 } else { 0.045 } ).powi(2)).exp();
+        let edge = (sharp_edge * 0.90 + soft_halo * 0.32).min(1.0);
+        // 斜向液态玻璃扫光（u 随 v 轻微倾斜 14%）：宽冰青柔晕 + 细香槟金白亮核，
+        // 彻底避免青色与橙色直接 RGB 混色产生浑浊灰褐边，呈现通透的玻璃折射高光！
+        let u_tilt = u - if minimal { 0.0 } else { 0.14 * (v - 0.5) };
+        let wave_x = ((t * 0.72).fract()) * (p + 0.24) - 0.12;
+        let halo_w = if minimal { 0.14 } else { 0.115 };
+        let core_w = if minimal { 0.055 } else { 0.042 };
+        let halo = (-( (u_tilt - wave_x) / halo_w ).powi(2)).exp() * mask;
+        let core = (-( (u_tilt - wave_x) / core_w ).powi(2)).exp() * mask;
+        (mask, edge, halo, core)
     } else {
-        // 未知总大小：清晰的从左向右循环进度推进 + 暖橙高能脉冲
+        // 未知总大小：清晰的从左向右斜向液态光带推进
         let p = (t * 0.55).fract();
+        let u_tilt = u - if minimal { 0.0 } else { 0.14 * (v - 0.5) };
         let mask = smoothstep(p + 0.025, p - 0.015, u) * smoothstep((p - 0.42).max(0.0) - 0.06, (p - 0.42).max(0.0) + 0.08, u);
-        let edge = (-( (u - p) / 0.03 ).powi(2)).exp();
-        let sh = (-( (u - p) / 0.09 ).powi(2)).exp() * mask;
-        (mask, edge, sh)
+        let edge = (-( (u - p) / 0.028 ).powi(2)).exp();
+        let halo = (-( (u_tilt - p) / 0.11 ).powi(2)).exp() * mask;
+        let core = (-( (u_tilt - p) / 0.045 ).powi(2)).exp() * mask;
+        (mask, edge, halo, core)
     };
 
-    // 高光抬升：交界竖向亮边 + 内部从左向右暖橙高能脉冲（冷青绿底 + 暖橙流光波，类似高性能模式动感）
-    let lift = 1.0 + 0.42 * front_edge;
-    fr = (fr * lift + 46.0 * front_edge).min(255.0);
-    fg = (fg * lift + 52.0 * front_edge).min(255.0);
-    fb = (fb * lift + 50.0 * front_edge).min(255.0);
-    if shimmer > 0.005 {
-        let pulse_r = 255.0;
-        let pulse_g = lerp(154.0, 124.0, light_bg);
-        let pulse_b = lerp(48.0, 28.0, light_bg);
-        let pw = (shimmer * 0.88).clamp(0.0, 0.90);
-        fr = lerp(fr, pulse_r, pw);
-        fg = lerp(fg, pulse_g, pw);
-        fb = lerp(fb, pulse_b, pw);
-    }
+    // 三层光学叠加（青绿液态底 → 冰青柔光晕 → 香槟金白高光核 + 亮白青前沿），干净通透不发脏：
+    // 1) 冰青柔晕抬亮（同色系提亮，过渡极度顺滑）
+    let halo_k = (sheen_halo * 0.55).clamp(0.0, 0.65);
+    fr = lerp(fr, 140.0, halo_k);
+    fg = lerp(fg, 246.0, halo_k);
+    fb = lerp(fb, 255.0, halo_k);
+    // 2) 中心高光核：通透香槟金白（#FFF0CC），既有暖色能量感又完全不浑浊
+    let core_k = (sheen_core * 0.82).clamp(0.0, 0.85);
+    fr = lerp(fr, 255.0, core_k);
+    fg = lerp(fg, lerp(238.0, 224.0, light_bg), core_k);
+    fb = lerp(fb, lerp(196.0, 172.0, light_bg), core_k);
+    // 3) 液面前沿弯月亮边
+    let edge_k = (front_edge * 0.68).clamp(0.0, 0.75);
+    fr = lerp(fr, 224.0, edge_k);
+    fg = lerp(fg, 252.0, edge_k);
+    fb = lerp(fb, 255.0, edge_k);
 
     let v_depth = if minimal { 1.0 } else { 0.90 + 0.10 * (1.0 - (v * 2.0 - 1.0).abs()) };
     let state_gain = if minimal {
