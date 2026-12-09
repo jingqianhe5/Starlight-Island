@@ -307,6 +307,79 @@ fn ambient_gradient_blend(
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
+/// 整岛液态下载进度条着色：
+/// - 已知百分比时，整座岛从左到右液态填充（海青 → 翠绿），前沿自带柔和发光波峰，已填充区带轻柔流动波纹；
+/// - 未知总大小时，整座岛呈现平滑循环滑过的液态光浪；
+/// - 86×4.5px 遮挡缩小条变身高清迷你进度条；展开大卡片时自动收敛为淡雅背景微光，不干扰阅读。
+#[allow(clippy::too_many_arguments)]
+fn download_progress_blend(
+    base: Color32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    expand: f32,
+    t: f32,
+    progress: Option<f32>,
+    alpha_k: f32,
+    minimal: bool,
+    backdrop_rgb: [f32; 3],
+) -> Color32 {
+    if alpha_k <= 0.004 {
+        return base;
+    }
+    let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
+    let bg_luma = (0.2126 * backdrop_rgb[0] + 0.7152 * backdrop_rgb[1] + 0.0722 * backdrop_rgb[2]).clamp(0.0, 1.0);
+    let light_bg = smoothstep(0.30, 0.78, bg_luma);
+
+    // 填充色：海青 → 翠绿（浅底略加深以保白字锐利清晰）
+    let c_left = [lerp(28.0, 18.0, light_bg), lerp(182.0, 142.0, light_bg), lerp(255.0, 224.0, light_bg)];
+    let c_right = [lerp(46.0, 24.0, light_bg), lerp(232.0, 186.0, light_bg), lerp(176.0, 146.0, light_bg)];
+    let grad_t = u.clamp(0.0, 1.0);
+    let mut fr = lerp(c_left[0], c_right[0], grad_t);
+    let mut fg = lerp(c_left[1], c_right[1], grad_t);
+    let mut fb = lerp(c_left[2], c_right[2], grad_t);
+
+    let (fill_mask, front_glow, shimmer) = if let Some(p) = progress {
+        let p = p.clamp(0.02, 1.0);
+        // 柔和抗锯齿液面前沿
+        let mask = smoothstep(p + 0.026, p - 0.016, u);
+        let front = (-( (u - p) / if minimal { 0.055 } else { 0.042 } ).powi(2)).exp();
+        // 已填充区域内部缓慢向右推进的微光波纹
+        let wave_x = ((t * 0.55).fract()) * p;
+        let sh = (-( (u - wave_x) / 0.14 ).powi(2)).exp() * mask;
+        (mask, front, sh)
+    } else {
+        // 未知总大小：柔和液态光带循环右扫
+        let cx = (t * 0.52).fract();
+        let d = (u - cx).abs().min(1.0 - (u - cx).abs());
+        let wave = (-(d / 0.22).powi(2)).exp();
+        let front = (-(d / 0.08).powi(2)).exp();
+        (wave * 0.85, front * 0.75, wave * 0.35)
+    };
+
+    // 垂直微立体感：上下沿略亮、中间略透
+    let v_depth = if minimal { 1.0 } else { 0.86 + 0.14 * (1.0 - (v * 2.0 - 1.0).abs()) };
+    let lift = 1.0 + 0.30 * front_glow + 0.18 * shimmer;
+    fr = (fr * lift).min(255.0);
+    fg = (fg * lift).min(255.0);
+    fb = (fb * lift).min(255.0);
+
+    let state_gain = if minimal {
+        0.95
+    } else {
+        lerp(0.60, 0.16, expand) * v_depth
+    };
+    let mix_w = ((fill_mask * state_gain + front_glow * if minimal { 0.32 } else { 0.28 * lerp(1.0, 0.22, expand) }) * alpha_k).clamp(0.0, 0.96);
+
+    let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
+    let out_r = lerp(br as f32, fr, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_g = lerp(bg as f32, fg, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_b = lerp(bb as f32, fb, mix_w).round().clamp(0.0, 255.0) as u8;
+    let out_a = if minimal { ba.max(236) } else { ba };
+    Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_shaded_body_mesh(
     rect: Rect,
@@ -1152,6 +1225,12 @@ pub struct App {
     notice_duck:f32,
     ambient_load:f32,
     ambient_phase:f32,
+    pub download: crate::downloads::Snapshot,
+    download_monitor: Option<crate::downloads::Monitor>,
+    download_progress: anim::Spring,
+    download_alpha: f32,
+    download_completed_seq: u64,
+    download_done_banner: Option<(String, PathBuf, f64)>,
     classic_live_blur:bool,
     pub(crate) fluid:crate::fluid::Fluid,
     pub(crate) fluid_origin:Pos2,
@@ -1336,7 +1415,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, download: Default::default(), download_monitor: None, download_progress: anim::Spring::from_response(0.0, 0.34, 0.90), download_alpha: 0.0, download_completed_seq: 0, download_done_banner: None, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             todo_first: 0, todo_choosing: false, pet: Default::default(), last_drink: None,
@@ -1928,6 +2007,12 @@ impl App {
         self.settings_window.lock().unwrap_or_else(|e|e.into_inner())
     }
 
+    pub fn start_download_monitor(&mut self, ctx: &egui::Context) {
+        if self.download_monitor.is_none() {
+            self.download_monitor = Some(crate::downloads::Monitor::start(ctx.clone()));
+        }
+    }
+
     pub fn save_window_before_exit(&self){self.window_layout().close();}
 
     #[cfg(windows)]
@@ -2307,6 +2392,34 @@ impl App {
             let load_speed = 0.48 + 3.12 * self.ambient_load.powf(0.85);
             let music_boost = if self.media.playing && self.media.is_music() { 0.45 } else { 0.0 };
             self.ambient_phase = (self.ambient_phase + dt * (load_speed + music_boost)) % 10_000.0;
+        }
+        // 同步后台下载监测状态：平滑驱动整岛进度条，并在下载完成时触发翠绿流光脉冲与可点击提示。
+        if let Some(mon) = &self.download_monitor {
+            self.download = mon.snapshot();
+        }
+        if let Some(done) = self.download.completed.clone() {
+            if done.seq > self.download_completed_seq {
+                self.download_completed_seq = done.seq;
+                self.trigger_atomic_pulse(Color32::from_rgb(46, 232, 138), 1.15);
+                self.download_done_banner = Some((done.name, done.path, env.t + 8.0));
+            }
+        }
+        if self.download_done_banner.as_ref().is_some_and(|(_, _, until)| env.t >= *until) {
+            self.download_done_banner = None;
+        }
+        let dl_active = self.download.active.is_some();
+        self.download_alpha = anim::approach(self.download_alpha, if dl_active { 1.0 } else { 0.0 }, if dl_active { 7.5 } else { 4.0 }, dt);
+        if let Some(active) = &self.download.active {
+            if let Some(p) = active.progress {
+                self.download_progress.target = p.clamp(0.0, 1.0);
+                if !bar::animations_enabled() {
+                    self.download_progress.snap(self.download_progress.target);
+                } else {
+                    self.download_progress.step(dt);
+                }
+            }
+        } else if self.download_alpha < 0.01 {
+            self.download_progress.snap(0.0);
         }
         let smart_idle_show = env.idle_seconds.is_some_and(|s| s >= self.settings.solid_avoid_idle_secs as f64);
         let smart_minimal = self.settings.solid_avoid && env.smart_non_solid == Some(true) && !smart_idle_show;
@@ -2703,6 +2816,12 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),h+8.0)
         }else{None};
+        // 下载中 / 下载完成浮动胶囊（位于岛体正下方；极简细条或有其他底部提示时不叠放）。
+        let floating_download = if floating_toast.is_none() && !self.open && !minimal_pill {
+            self.draw_download_floating_pill(ui, &painter, win, panel, cx, &mut cmds)
+        } else {
+            None
+        };
         if (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
             self.input_field(ui, origin, &mut cmds);
         }
@@ -2768,6 +2887,7 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
+            if let Some(r)=floating_download {shapes.push(GlassShape::Round(rel(r),11.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         });
@@ -2797,8 +2917,11 @@ impl App {
         let ambient_gradient_active = self.settings.skin != model::Skin::Fluid
             && self.settings.ambient_gradient != model::AmbientGradient::Off
             && bar::animations_enabled();
+        let download_animating = (self.download.active.is_some() || self.download_alpha > 0.005 || self.download_done_banner.is_some())
+            && bar::animations_enabled();
         let ambient = self.settings.skin == model::Skin::Fluid && self.fluid.animating()
             || ambient_gradient_active
+            || download_animating
             || self.pomo.running && (self.open && self.page == 1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
             || self.media.playing && self.open && self.page == 0
             || media_playing_bar && self.island_lyrics_active()
@@ -2825,12 +2948,12 @@ impl App {
             });
         }
         FrameOut {
-            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            region: rel(floating_toast.into_iter().chain(floating_download).chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             hit: rel(next_hit),
             page_scroll_area:self.page_scroll_area.map(rel),
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(floating_download).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone:self.settings.visible_pages[3].then(||rel(if side {self.island_rect(win,PW,self.expanded_height())} else {Rect::from_min_size(Pos2::new(cx-PW/2.0,top),Vec2::new(PW,96.0))})),
             expanded: self.open,
             editing: self.is_editing(),
@@ -3136,12 +3259,14 @@ impl App {
         let anim_t = if bar::animations_enabled() { self.t as f32 } else { 0.0 };
         let anim_flow = if bar::animations_enabled() { self.ambient_phase } else { 0.0 };
         let anim_load = self.ambient_load;
-        if skin == model::Skin::Classic && (rect.height() >= 8.0 || grad_mode != model::AmbientGradient::Off) {
+        let dl_alpha = self.download_alpha;
+        let dl_progress = self.download.active.as_ref().and_then(|a| a.progress.map(|_| self.download_progress.pos));
+        if skin == model::Skin::Classic && (rect.height() >= 8.0 || grad_mode != model::AmbientGradient::Off || dl_alpha > 0.004) {
             let bg_rgb = self.backdrop_rgb;
             let bg_luma = (0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2]).clamp(0.0, 1.0);
             let light_bg = smoothstep(0.30, 0.78, bg_luma);
             let duck = self.notice_duck;
-            if grad_mode != model::AmbientGradient::Off {
+            if grad_mode != model::AmbientGradient::Off || dl_alpha > 0.004 {
                 let alpha = if minimal {
                     236
                 } else if self.classic_live_blur {
@@ -3160,7 +3285,8 @@ impl App {
                 let expand = self.progress().clamp(0.0, 1.0);
                 let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
                     let base = classic_surface_color(x, y, w, h, ex, use_pill, alpha);
-                    ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
+                    let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck);
+                    download_progress_blend(col, x, y, w, h, ex, anim_t, dl_progress, dl_alpha, minimal, bg_rgb)
                 });
                 painter.add(egui::Shape::mesh(mesh));
             } else {
@@ -3185,14 +3311,15 @@ impl App {
             }
             return;
         }
-        if grad_mode != model::AmbientGradient::Off {
+        if grad_mode != model::AmbientGradient::Off || dl_alpha > 0.004 {
             let base = self.glass_fill();
             let bg_rgb = self.backdrop_rgb;
             let duck = self.notice_duck;
             let use_pill = pill || minimal;
             let expand = self.progress().clamp(0.0, 1.0);
             let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
-                ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck)
+                let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck);
+                download_progress_blend(col, x, y, w, h, ex, anim_t, dl_progress, dl_alpha, minimal, bg_rgb)
             });
             painter.add(egui::Shape::mesh(mesh));
             if skin.is_glass() && rect.height() >= 10.0 && rect.width() >= 20.0 {
@@ -3894,6 +4021,43 @@ impl App {
     // ---------------------------------------------------------------
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) -> bool {
         let dnd_x = if self.media.is_music() { 338.0 } else { 366.0 };
+        if let Some(active) = self.download.active.clone() {
+            let dots = match ((self.t * 2.2) as usize) % 3 {
+                0 => "下载中.",
+                1 => "下载中..",
+                _ => "下载中...",
+            };
+            let label = match active.progress {
+                Some(p) => format!("{dots} {}%", (p * 100.0).round() as u32),
+                None => dots.to_string(),
+            };
+            let lw = c.text_w(&label, size::TINY, W::Semibold) + 18.0;
+            let bx = (dnd_x - 18.0 - lw).max(246.0);
+            let r = c.hit(bx, 9.0, lw, 18.0, "panel-download")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let speed = crate::downloads::format_speed(active.speed_bps);
+            let tip = if speed.is_empty() {
+                format!("正在下载：{}\n点击打开下载文件夹", active.name)
+            } else {
+                format!("正在下载：{}\n速率：{speed}\n点击打开下载文件夹", active.name)
+            };
+            let r = r.on_hover_text(tip);
+            let (hv, _) = c.hover_t(&r);
+            let k = c.press_scale(&r, 0.04, 0.08);
+            let bc = c.scaled(bx + lw * 0.5, 18.0, k);
+            bc.fill(bx, 9.0, lw, 18.0, 9.0, Color32::from_rgba_unmultiplied(24, 152, 168, (54.0 + 36.0 * hv) as u8));
+            bc.stroke(bx + 0.5, 9.5, lw - 1.0, 17.0, 8.5, 0.8, Color32::from_rgba_unmultiplied(72, 226, 210, (110.0 + 60.0 * hv) as u8));
+            bc.circle(bx + 7.5, 18.0, 2.3, Color32::from_rgb(64, 232, 206));
+            bc.text(bx + 13.5, 21.5, &label, size::TINY, W::Semibold, theme::WHITE, H::Left);
+            if r.clicked() {
+                let target = if active.path.exists() {
+                    active.path
+                } else {
+                    active.path.parent().map(PathBuf::from).unwrap_or(active.path)
+                };
+                cmds.push(Cmd::Reveal(target));
+            }
+        }
         let dnd_btn = c.hit(dnd_x - 13.0, 5.0, 26.0, 26.0, "panel-dnd")
             .on_hover_text(if self.settings.dnd { "关闭免打扰（恢复全部消息）" } else { "开启免打扰（仅允许喝水与久坐提醒）" })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -4037,6 +4201,105 @@ impl App {
             CALENDAR_PAGE => self.page_calendar(c,env),
             _ => self.page_settings(c),
         }
+    }
+
+    fn draw_download_floating_pill(
+        &mut self,
+        ui: &egui::Ui,
+        _painter: &egui::Painter,
+        win: Rect,
+        panel: Rect,
+        cx: f32,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Rect> {
+        let base_y = panel.bottom() + 6.0;
+        if let Some(active) = self.download.active.clone() {
+            let a = self.download_alpha.clamp(0.0, 1.0);
+            if a <= 0.02 {
+                return None;
+            }
+            let dots = match ((self.t * 2.2) as usize) % 3 {
+                0 => "下载中.",
+                1 => "下载中..",
+                _ => "下载中...",
+            };
+            let speed = crate::downloads::format_speed(active.speed_bps);
+            let mut label = match active.progress {
+                Some(p) => format!("{dots} {}%", (p * 100.0).round() as u32),
+                None => dots.to_string(),
+            };
+            if !speed.is_empty() {
+                label.push_str(" · ");
+                label.push_str(&speed);
+            }
+            if active.count > 1 {
+                label.push_str(&format!(" ({})", active.count));
+            }
+            let c = Card::new(ui, Pos2::new(cx - PW / 2.0, base_y), win).faded(a);
+            let lw = (c.text_w(&label, size::SMALL, W::Semibold) + 26.0).clamp(84.0, 260.0);
+            let x = PW / 2.0 - lw / 2.0;
+            let h = 21.0;
+            let r = c.hit(x, 0.0, lw, h, "floating-download")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let tip = if speed.is_empty() {
+                format!("正在下载：{}\n点击打开下载文件夹", active.name)
+            } else {
+                format!("正在下载：{}\n速率：{speed}\n点击打开下载文件夹", active.name)
+            };
+            let r = r.on_hover_text(tip);
+            let (hv, _) = c.hover_t(&r);
+            let k = c.press_scale(&r, 0.03, 0.06);
+            let bc = c.scaled(PW / 2.0, h / 2.0, k);
+            let bg = Color32::from_rgba_unmultiplied(18, 26, 36, (216.0 + 24.0 * hv) as u8);
+            bc.fill(x, 0.0, lw, h, h / 2.0, bg);
+            bc.stroke(x + 0.5, 0.5, lw - 1.0, h - 1.0, h / 2.0 - 0.5, 0.9, Color32::from_rgba_unmultiplied(72, 224, 212, (92.0 + 70.0 * hv) as u8));
+            let pulse = 0.65 + 0.35 * ((self.t * 4.5).sin() as f32).abs();
+            bc.circle(x + 11.0, h / 2.0, 2.7 * (0.9 + 0.2 * pulse), Color32::from_rgba_unmultiplied(64, 232, 206, (255.0 * pulse) as u8));
+            bc.text(x + 18.0, 14.2, &label, size::SMALL, W::Semibold, theme::WHITE, H::Left);
+            if r.clicked() {
+                let target = if active.path.exists() {
+                    active.path
+                } else {
+                    active.path.parent().map(PathBuf::from).unwrap_or(active.path)
+                };
+                cmds.push(Cmd::Reveal(target));
+            }
+            return Some(c.rect(x, 0.0, lw, h));
+        }
+
+        if let Some((name, path, until)) = self.download_done_banner.clone() {
+            let remain = (until - self.t) as f32;
+            if remain <= 0.0 {
+                self.download_done_banner = None;
+                return None;
+            }
+            let elapsed = (8.0 - remain).max(0.0);
+            let a = smoothstep(0.0, 0.22, elapsed) * smoothstep(0.0, 0.45, remain);
+            let rise = (1.0 - anim::ease_out_cubic((elapsed / 0.28).min(1.0))) * 5.0;
+            let c = Card::new(ui, Pos2::new(cx - PW / 2.0, base_y + rise), win).faded(a);
+            let short = c.fit(&name, size::SMALL, W::Semibold, 168.0);
+            let label = format!("下载完成：{short}");
+            let lw = (c.text_w(&label, size::SMALL, W::Semibold) + 28.0).clamp(112.0, 290.0);
+            let x = PW / 2.0 - lw / 2.0;
+            let h = 22.0;
+            let r = c.hit(x, 0.0, lw, h, "floating-download-done")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{name}\n点击在资源管理器中定位文件"));
+            let (hv, _) = c.hover_t(&r);
+            let k = c.press_scale(&r, 0.03, 0.06);
+            let bc = c.scaled(PW / 2.0, h / 2.0, k);
+            bc.fill(x, 0.0, lw, h, h / 2.0, Color32::from_rgba_unmultiplied(18, 34, 28, (224.0 + 20.0 * hv) as u8));
+            bc.stroke(x + 0.5, 0.5, lw - 1.0, h - 1.0, h / 2.0 - 0.5, 0.9, Color32::from_rgba_unmultiplied(64, 232, 152, (118.0 + 70.0 * hv) as u8));
+            bc.circle(x + 11.5, h / 2.0, 3.0, Color32::from_rgb(56, 232, 146));
+            bc.text(x + 19.0, 14.8, &label, size::SMALL, W::Semibold, theme::WHITE, H::Left);
+            if r.clicked() {
+                cmds.push(Cmd::Reveal(path));
+                self.download_done_banner = None;
+            }
+            return Some(c.rect(x, 0.0, lw, h));
+        }
+
+        None
     }
 
     fn toast_layer(&mut self, c: &Card, base_y:f32)->Option<Rect> {

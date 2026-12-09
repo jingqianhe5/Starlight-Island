@@ -6,6 +6,7 @@
 //! - `native` / `tray`：仅 Windows 的窗口区域、命中穿透与托盘
 
 pub mod display_layout;
+pub mod downloads;
 pub mod diagnostics_tool;
 pub mod rtl_text;
 mod mail_privacy;
