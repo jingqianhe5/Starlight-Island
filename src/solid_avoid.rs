@@ -300,18 +300,25 @@ impl AvoidTrack {
         self.current_non_solid
     }
 
-    /// 直接透过 PrintWindow / 折叠态采到岛体正后方真实像素时的状态机：
-    /// 展开与折叠采样区域一致，不存在边缘与中心分歧，因此无需永久锁定窗口，
-    /// 只需 2 帧防抖即可灵敏收起或恢复（同一浏览器/IDE 内反复切标签也能稳定响应）。
+    /// 直接透过 PrintWindow 采到岛体正后方真实像素时的状态机：
+    /// 展开与折叠采样区域一致，只需 2 帧防抖即可灵敏收起或恢复（同一浏览器/IDE 内反复切标签也能稳定响应）；
+    /// 若同一前台窗口此前已因 BitBlt 回退分歧被锁定可见，则仅在切窗后才解除，避免 PrintWindow 偶发抖动打破锁定。
     pub fn step_direct(&mut self, collapsed: bool, fg: isize, any_non_solid: bool) -> bool {
         let fg_changed = self.last_fg != 0 && self.last_fg != fg;
         self.last_fg = fg;
         self.guarded_perimeter = None;
-        self.locked_visible_fg = None;
         self.settle_ticks = 0;
         if fg_changed {
             self.non_solid_streak = 0;
             self.solid_streak = 0;
+            if self.locked_visible_fg != Some(fg) {
+                self.locked_visible_fg = None;
+            }
+        }
+        if self.locked_visible_fg == Some(fg) {
+            self.non_solid_streak = 0;
+            self.current_non_solid = false;
+            return false;
         }
 
         if any_non_solid {
@@ -405,17 +412,18 @@ mod win {
                                     let non_solid = is_non_solid_strip(&px, w, h);
                                     (true, non_solid, 0)
                                 } else {
+                                    // PrintWindow 失败（如部分硬件加速 Electron/Chromium 窗口）回退到屏幕 BitBlt：
+                                    // 折叠态与展开态采样区域不同（中心 vs 两侧边带），必须统一走 `AvoidTrack::step`
+                                    // 保留护栏与防震荡锁定，绝不能在折叠态切入 `step_direct` 清空护栏导致反复闪烁。
                                     let captured = scratch.capture_rects(&config.rects);
                                     let non_solid = captured.iter().any(|(px, w, h)| is_non_solid_strip(px, *w, *h));
-                                    if config.collapsed {
-                                        (true, non_solid, 0)
+                                    let sig = if config.collapsed {
+                                        0
                                     } else {
-                                        let sig = {
-                                            let refs: Vec<&[[u8; 4]]> = captured.iter().map(|(px, _, _)| px.as_slice()).collect();
-                                            strip_signature(&refs)
-                                        };
-                                        (false, non_solid, sig)
-                                    }
+                                        let refs: Vec<&[[u8; 4]]> = captured.iter().map(|(px, _, _)| px.as_slice()).collect();
+                                        strip_signature(&refs)
+                                    };
+                                    (false, non_solid, sig)
                                 }
                             } else {
                                 let captured = scratch.capture_rects(&config.rects);
@@ -902,5 +910,26 @@ mod tests {
         // 同一窗口内反复切标签后，再次出现文字内容仍必须正常收起，绝不被永久锁死
         assert!(!track.step_direct(false, browser, true));
         assert!(track.step_direct(false, browser, true));
+    }
+
+    #[test]
+    fn bitblt_fallback_never_oscillates_between_side_tab_and_solid_center() {
+        // 复现 Electron/Chromium 窗口 PrintWindow 回退到 BitBlt 的场景：
+        // 展开态采到右侧标签页（non_solid=true），折叠态采到岛体正下方纯白空白（non_solid=false）。
+        // 必须统一走 `step` 保留护栏，恢复显示后绝不再反复闪烁。
+        let mut track = AvoidTrack::default();
+        let fg = 4242isize;
+        let side_tab_sig = strip_signature(&[&[[245, 245, 245, 255], [140, 120, 210, 255]]]);
+        // 展开态连续 3 帧检测到侧边标签 -> 首次折叠
+        assert!(!track.step(false, fg, true, side_tab_sig));
+        assert!(!track.step(false, fg, true, side_tab_sig));
+        assert!(track.step(false, fg, true, side_tab_sig));
+        // 折叠态采到正下方纯白 -> 2 帧后恢复展开并激活护栏
+        assert!(track.step(true, fg, false, 0));
+        assert!(!track.step(true, fg, false, 0));
+        // 恢复展开后即使持续采到同一侧边标签（超过 20 帧），必须保持稳定显示，不再震荡折叠
+        for _ in 0..24 {
+            assert!(!track.step(false, fg, true, side_tab_sig));
+        }
     }
 }
