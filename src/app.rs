@@ -387,7 +387,8 @@ fn ambient_gradient_blend(
     let out_a = if minimal {
         ba.max(240)
     } else {
-        ((ba as f32) + music_alpha_boost).round().clamp(ba as f32, 236.0) as u8
+        let cap = (ba as f32).max(236.0).min(255.0);
+        ((ba as f32) + music_alpha_boost).round().max(ba as f32).min(cap) as u8
     };
     let _ = t;
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
@@ -515,7 +516,8 @@ fn download_progress_blend(
     let out_g = lerp(bg as f32, fg, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_b = lerp(bb as f32, fb, mix_w).round().clamp(0.0, 255.0) as u8;
     let alpha_boost = (wave_outer * 64.0 + wave_inner * 128.0 + front_edge * 72.0) * alpha_k * lerp(1.0, 0.15, expand);
-    let out_a = ((ba as f32) + alpha_boost).round().clamp(ba as f32, 248.0) as u8;
+    let cap = (ba as f32).max(248.0).min(255.0);
+    let out_a = ((ba as f32) + alpha_boost).round().max(ba as f32).min(cap) as u8;
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 

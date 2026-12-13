@@ -594,7 +594,7 @@ pub fn playback_bars_spectrum(
         let lift = (level * 0.28 + kick_k * 0.26).clamp(0.0, 0.58);
         let col = mix(base_col, Color32::WHITE, lift);
         if playing && (level > 0.34 || kick_k > 0.28) {
-            let glow_a = ((level * 0.26 + kick_k * 0.18).clamp(0.0, 0.42));
+            let glow_a = (level * 0.26 + kick_k * 0.18).clamp(0.0, 0.42);
             c.fill(x - 1.1, y - 1.2, bar_w + 2.2, h + 2.4, (bar_w + 2.2) * 0.5, alpha(col, glow_a));
         }
         c.fill(x, y, bar_w, h, bar_w * 0.5, col);
