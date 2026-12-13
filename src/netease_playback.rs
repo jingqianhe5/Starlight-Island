@@ -45,7 +45,7 @@ fn cover_url(value:&str)->Option<String>{
 }
 
 fn track(value:&serde_json::Value)->Option<(NowPlaying,String)>{
-    let t=value.get("track").unwrap_or(value);
+    let t=value.get("track").or_else(||value.get("data")).unwrap_or(value);
     let id=song_id(t.get("id")?)?;
     let title=t.get("name")?.as_str()?.trim().to_owned();
     let artist=t.get("artists").and_then(|a|a.as_array()).map(|a|a.iter().filter_map(|a|a.get("name")?.as_str()).collect::<Vec<_>>().join("/")).unwrap_or_default();
@@ -60,7 +60,7 @@ fn track(value:&serde_json::Value)->Option<(NowPlaying,String)>{
 }
 
 #[derive(Default)]
-struct Playback {media:NowPlaying,artwork_url:String,at:u64,observed_at:u64,ready:bool}
+struct Playback {media:NowPlaying,artwork_url:String,at:u64,observed_at:u64,ready:bool,v2_awaiting_audio:bool}
 impl Playback {
     fn position(&self,now:u64)->f64{
         let position=self.media.position+if self.media.playing {now.saturating_sub(self.observed_at)as f64/1000.0}else{0.0};
@@ -81,25 +81,123 @@ impl Playback {
         // 日志计数只比较事件先后，不能与本机单调时钟相减。
         let Some(at)=parts.nth(2).and_then(|s|s.parse::<u64>().ok()).filter(|at|*at>=self.at)else{return;};
         if body.contains("\"exitApp\""){*self=Self::default();return;}
-        // 只解析播放事件；音频签名链接、Cookie 等其他日志内容不会进入状态或缓存。
-        let Some((_,body))=body.split_once("【playing】,")else{return;};
-        let Some((event,args))=body.trim().strip_prefix('"').and_then(|s|s.split_once("\","))else{return;};
-        if matches!(event,"playOneTrackInPlayingList"|"checkPlayPrivilege"){
-            let Some(metadata)=serde_json::from_str(args).ok().as_ref().and_then(track)else{return;};
-            if self.media.song_id!=metadata.0.song_id {
-                if event=="checkPlayPrivilege" && self.media.song_id.is_some(){return;}
-                *self=Self{media:metadata.0,artwork_url:metadata.1,at,observed_at:now,ready:false};
-            }else{self.metadata(metadata);}
-        }else if event.starts_with("native") && event.contains("load完成"){
-            let Some(id)=serde_json::from_str::<serde_json::Value>(args).ok().and_then(|v|song_id(v.get("songId")?))else{return;};
-            if self.media.song_id!=Some(id){*self=Self::default();self.media.song_id=Some(id);}
-            self.media.position=0.0;self.media.playing=true;self.at=at;self.observed_at=now;self.ready=true;
-        }else if event=="setPlayingPosition" && self.media.song_id.is_some(){
-            let Some(position)=args.split(',').next().and_then(|s|s.trim().parse::<f64>().ok()).filter(|p|p.is_finite() && (0.0..86400.0).contains(p))else{return;};
-            self.media.position=position;self.at=at;self.observed_at=now;self.ready=true;
-        }else if event.starts_with("native") && event.ends_with("state") && self.media.song_id.is_some(){
-            let Some(status)=args.split(',').next().and_then(|s|s.trim().parse::<u8>().ok()).filter(|s|matches!(s,1|2))else{return;};
-            self.media.position=self.position(now);self.media.playing=status==1;self.at=at;self.observed_at=now;self.ready=true;
+        // 优先解析网易云 v3 播放事件；若非 v3 格式，再兼容网易云 v2（2.10.x）原生日志。
+        if let Some((_,v3_body))=body.split_once("【playing】,"){
+            let Some((event,args))=v3_body.trim().strip_prefix('"').and_then(|s|s.split_once("\","))else{return;};
+            if matches!(event,"playOneTrackInPlayingList"|"checkPlayPrivilege"){
+                let Some(metadata)=serde_json::from_str(args).ok().as_ref().and_then(track)else{return;};
+                if self.media.song_id!=metadata.0.song_id {
+                    if event=="checkPlayPrivilege" && self.media.song_id.is_some(){return;}
+                    *self=Self{media:metadata.0,artwork_url:metadata.1,at,observed_at:now,ready:false,v2_awaiting_audio:false};
+                }else{self.metadata(metadata);}
+            }else if event.starts_with("native") && event.contains("load完成"){
+                let Some(id)=serde_json::from_str::<serde_json::Value>(args).ok().and_then(|v|song_id(v.get("songId")?))else{return;};
+                if self.media.song_id!=Some(id){*self=Self::default();self.media.song_id=Some(id);}
+                self.media.position=0.0;self.media.playing=true;self.at=at;self.observed_at=now;self.ready=true;self.v2_awaiting_audio=false;
+            }else if event=="setPlayingPosition" && self.media.song_id.is_some(){
+                let Some(position)=args.split(',').next().and_then(|s|s.trim().parse::<f64>().ok()).filter(|p|p.is_finite() && (0.0..86400.0).contains(p))else{return;};
+                self.media.position=position;self.at=at;self.observed_at=now;self.ready=true;
+            }else if event.starts_with("native") && event.ends_with("state") && self.media.song_id.is_some(){
+                let Some(status)=args.split(',').next().and_then(|s|s.trim().parse::<u8>().ok()).filter(|s|matches!(s,1|2))else{return;};
+                self.media.position=self.position(now);self.media.playing=status==1;self.at=at;self.observed_at=now;self.ready=true;
+            }
+            return;
+        }
+        self.line_v2(body,at,now);
+    }
+    /// 兼容网易云音乐经典 v2（如 2.10.13）在 `cloudmusic.elog` 中的播放日志事件。
+    fn line_v2(&mut self,body:&str,at:u64,now:u64){
+        // 1) 切歌/开始播放："[info]\"29729144_1_2991212760\"\t\"??? player._$play\"\t\"_pro._$play\""
+        if body.contains("\"_pro._$play\"") && body.contains("player._$play"){
+            if let Some(after_info)=body.split_once("][info]\"").map(|(_,s)|s) {
+                if let Some(id_str)=after_info.split(|c:char|!c.is_ascii_digit()).next() {
+                    if let Ok(id)=id_str.parse::<u64>() {
+                        if id>0 {
+                            let same=self.media.song_id==Some(id);
+                            if !same {
+                                *self=Self::default();
+                                self.media.song_id=Some(id);
+                                self.media.source="cloudmusic.exe".into();
+                                self.media.playback_type=MediaKind::Music;
+                            }
+                            self.media.position=0.0;
+                            self.media.playing=true;
+                            self.at=at;
+                            self.observed_at=now;
+                            self.ready=true;
+                            self.v2_awaiting_audio=true;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // 2) 内联完整曲目元数据："[log]\"_playing\"\t{\"data\":{...}}"
+        if let Some((_,rest))=body.split_once("][log]\"_playing\"\t") {
+            let json_str=rest.split('\t').next().unwrap_or(rest).trim();
+            if let Some(metadata)=serde_json::from_str::<serde_json::Value>(json_str).ok().as_ref().and_then(track) {
+                let same=self.media.song_id==metadata.0.song_id;
+                if !same {
+                    *self=Self{
+                        media:metadata.0,
+                        artwork_url:metadata.1,
+                        at,
+                        observed_at:now,
+                        ready:true,
+                        v2_awaiting_audio:true,
+                    };
+                    self.media.playing=true;
+                } else {
+                    self.metadata(metadata);
+                    self.at=at;
+                    self.ready=true;
+                }
+                return;
+            }
+        }
+        // 3) 播放/暂停状态切换："[info]true\t\"??? __doPlayingStateChange\"" / false
+        if body.contains("__doPlayingStateChange") && self.media.song_id.is_some() {
+            if body.contains("][info]true\t") {
+                self.media.position=self.position(now);
+                self.media.playing=true;
+                self.at=at;
+                self.observed_at=now;
+                self.ready=true;
+                return;
+            }
+            if body.contains("][info]false\t") {
+                self.media.position=self.position(now);
+                self.media.playing=false;
+                self.at=at;
+                self.observed_at=now;
+                self.ready=true;
+                self.v2_awaiting_audio=false;
+                return;
+            }
+        }
+        // 4) 实际音频流开播：首帧音频就绪时对齐 0s 起点，让歌词严格贴合歌声。
+        if body.contains("__onAudioPlayerPlayState") && body.contains("][info]1\t") && self.media.song_id.is_some() {
+            if self.v2_awaiting_audio {
+                self.media.position=0.0;
+                self.v2_awaiting_audio=false;
+            } else {
+                self.media.position=self.position(now);
+            }
+            self.media.playing=true;
+            self.at=at;
+            self.observed_at=now;
+            self.ready=true;
+            return;
+        }
+        // 5) 封面地址兜底："cover -> https://p3.music.126.net/..."
+        if self.artwork_url.is_empty() && self.media.song_id.is_some() {
+            if let Some((_,after))=body.split_once("\"cover -> ") {
+                if let Some(raw_url)=after.split('"').next() {
+                    if let Some(url)=cover_url(raw_url) {
+                        self.artwork_url=url;
+                    }
+                }
+            }
         }
     }
     fn snapshot(&self,now:u64)->Option<NowPlaying>{
@@ -381,7 +479,7 @@ impl Reader {
     }
 }
 
-const QUEUE_FILES:[(&str,&str);2]=[("playingList","list"),("fmPlay","queue")];
+const QUEUE_FILES:[(&str,&str);4]=[("playingList","list"),("fmPlay","queue"),("queue",""),("history","")];
 
 fn queue_fingerprint(root:&Path)->Vec<Option<(std::time::SystemTime,u64)>>{
     QUEUE_FILES.iter().map(|(file,_)|std::fs::metadata(root.join("webdata/file").join(file)).ok().and_then(|meta|Some((meta.modified().ok()?,meta.len())))).collect()
@@ -453,7 +551,12 @@ fn search_queue<R:Read>(reader:R,key:&str,id:u64)->Result<Option<(NowPlaying,Str
     }
     let mut found=None;
     // 找到后以约定错误提前结束解析；其余错误（格式不符、写入中途截断）视为暂时读不了。
-    let result=serde_json::Deserializer::from_reader(reader).deserialize_map(Root{key,id,found:&mut found});
+    // key 为空字符串时表示顶层本身是歌曲数组（网易云 v2 的 `queue` / `history` 格式）。
+    let result=if key.is_empty() {
+        serde_json::Deserializer::from_reader(reader).deserialize_seq(List{id,found:&mut found})
+    } else {
+        serde_json::Deserializer::from_reader(reader).deserialize_map(Root{key,id,found:&mut found})
+    };
     if found.is_some(){return Ok(found);}
     result.map(|_|None).map_err(|_|())
 }
@@ -778,6 +881,49 @@ mod tests{
         assert!(lyrics.synced && !lyrics.lines.is_empty());println!("已获取 {} 行同步歌词",lyrics.lines.len());
         std::thread::sleep(std::time::Duration::from_secs(2));let next=reader.poll().unwrap();
         if first.playing && next.playing && first.song_id==next.song_id{assert!(next.position>first.position);}
+    }
+    #[test]
+    fn parses_netease_v2_elog_and_array_queue() {
+        let mut p = Playback::default();
+        let pid = 12768u32;
+        p.line(
+            "[12768:18744:1213/135609:939515:INFO:app.cpp(1140)]  [2026-12-13T13:56:09.702+08:00][info]\"29729144_1_2991212760\"\t\"??? player._$play\"\t\"_pro._$play\"\t\"_p._$$Player\"",
+            pid,
+            10_000,
+        );
+        assert_eq!(p.media.song_id, Some(29729144));
+        assert!(p.media.playing);
+        assert!(p.ready);
+        p.line(
+            "[12768:18744:1213/135610:939984:INFO:app.cpp(1140)]  [2026-12-13T13:56:10.172+08:00][log]\"_playing\"\t{\"data\":{\"id\":29729144,\"name\":\"风吹麦浪\",\"duration\":247546,\"artists\":[{\"name\":\"李健\"}],\"album\":{\"name\":\"想念你\",\"picUrl\":\"https://p3.music.126.net/GTbOFDaCEa_geXtsr_-6OA==/109951165698161839.jpg\"}}}",
+            pid,
+            10_400,
+        );
+        p.line(
+            "[12768:18744:1213/135610:939984:INFO:app.cpp(1140)]  [2026-12-13T13:56:10.176+08:00][info]1\t\"??? __onAudioPlayerPlayState\"\t\"_pro.__onAudioPlayerPlayState\"\t\"_p._$$Player\"",
+            pid,
+            10_500,
+        );
+        let snap = p.snapshot(12_500).expect("v2 播放事件应产出完整曲目快照");
+        assert_eq!(snap.title, "风吹麦浪");
+        assert_eq!(snap.artist, "李健");
+        assert_eq!(snap.song_id, Some(29729144));
+        assert!((snap.position - 2.0).abs() < 0.05);
+        assert!((snap.duration - 247.546).abs() < 0.01);
+        assert!(p.artwork_url.contains("music.126.net"));
+        // 暂停事件
+        p.line(
+            "[12768:18744:1213/135612:942000:INFO:app.cpp(1140)]  [2026-12-13T13:56:12.500+08:00][info]false\t\"??? __doPlayingStateChange\"\t\"_pro.__doPlayingStateChange\"\t\"_p._$$Player\"",
+            pid,
+            12_500,
+        );
+        assert!(!p.snapshot(15_000).unwrap().playing);
+        // 顶层数组队列格式（v2 queue/history）
+        let arr = r#"[{"track":{"id":95396,"name":"我的回忆不是我的","duration":225000,"artists":[{"name":"海鸣威"}],"album":{"name":"专辑","picUrl":"https://p4.music.126.net/a.jpg"}}}]"#.as_bytes();
+        let (found, cover) = find_in_queue(arr, "", 95396).expect("应解析 v2 顶层数组队列");
+        assert_eq!(found.title, "我的回忆不是我的");
+        assert_eq!(found.artist, "海鸣威");
+        assert!(cover.starts_with("https://p4.music.126.net/"));
     }
     #[test]
     #[ignore="需要本机网易云已加载歌曲；短暂播放后恢复原来的暂停状态，不查询在线歌词"]

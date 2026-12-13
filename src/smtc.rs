@@ -258,9 +258,22 @@ pub fn shared() -> Shared {
     Arc::new(Mutex::new(NowPlaying::default()))
 }
 
+fn is_netease_placeholder(media: &NowPlaying) -> bool {
+    media.source.eq_ignore_ascii_case("cloudmusic.exe")
+        && media.artist.trim().is_empty()
+        && matches!(
+            media.title.trim(),
+            "" | "网易音乐" | "网易云音乐" | "NetEase Cloud Music"
+        )
+}
+
 fn choose_media(system:Option<NowPlaying>,native:Option<NowPlaying>)->Option<NowPlaying>{
     if let (Some(system),Some(native))=(&system,&native){
         if system.source.eq_ignore_ascii_case("cloudmusic.exe") && native.source.eq_ignore_ascii_case("cloudmusic.exe"){
+            // 网易云经典 v2 通过 SMTC 常只上报占位标题「网易音乐」（无歌手/时长/封面），此时无条件优先采用原生日志元数据。
+            if is_netease_placeholder(system) && !is_netease_placeholder(native) {
+                return Some(native.clone());
+            }
             // SMTC 与网易云日志的歌手分隔符、合唱署名写法不同；按规范化后的歌名与歌手集合判断，避免同一首歌丢失 song_id。
             // 系统会话常只报主艺人（如「雄之助」对「雄之助、WaMi」），署名一方包含另一方也算同一首（#202）。
             let same=crate::lyrics::song_relation(&system.title,&system.artist,&native.title,&native.artist).is_some();

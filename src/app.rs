@@ -156,6 +156,27 @@ fn hsl_to_rgb255(h: f32, s: f32, l: f32) -> [f32; 3] {
 /// - `minimal = true`（86×4.5px 遮挡缩小条）：整条化为清晰流光带 + 游走星芒亮核；
 /// - `expand` 接近 1（展开大卡片）：自动收敛为淡雅边缘微光，保证卡片文字清晰度；
 /// - `music_playing = true`：流速加快并叠加柔和节拍脉冲，同时融入当前歌曲封面主色。
+/// 由封面主色（归一化 RGB）派生高辨识度双色律动调色板（主色 + 邻近高亮副色），
+/// 自动回避低饱和灰浊色，兼顾浅色与深色壁纸下的频谱与光波清晰度。
+fn music_accent_pair(tint: [f32; 3], light_bg: f32) -> (Color32, Color32) {
+    let (h, s, _) = rgb_to_hsl(tint[0], tint[1], tint[2]);
+    let (h1, sat) = if s < 0.18 {
+        // 黑白/极灰封面自动切到清透星芒青蓝，避免频谱和光波发灰发脏
+        (206.0, lerp(0.76, 0.84, light_bg))
+    } else {
+        (h, s.clamp(0.58, 0.90))
+    };
+    let h2 = (h1 + 36.0).rem_euclid(360.0);
+    let l1 = lerp(0.64, 0.56, light_bg);
+    let l2 = lerp(0.72, 0.64, light_bg);
+    let c1 = hsl_to_rgb255(h1, sat, l1);
+    let c2 = hsl_to_rgb255(h2, (sat + 0.06).min(0.95), l2);
+    (
+        Color32::from_rgb(c1[0].round() as u8, c1[1].round() as u8, c1[2].round() as u8),
+        Color32::from_rgb(c2[0].round() as u8, c2[1].round() as u8, c2[2].round() as u8),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ambient_gradient_blend(
     base: Color32,
@@ -171,19 +192,24 @@ fn ambient_gradient_blend(
     minimal: bool,
     music_playing: bool,
     music_tint: Option<[f32; 3]>,
+    music_bass: f32,
+    music_kick: f32,
+    music_phase: f32,
     backdrop_rgb: [f32; 3],
     notice_duck: f32,
 ) -> Color32 {
-    if mode == model::AmbientGradient::Off {
+    if mode == model::AmbientGradient::Off && !music_playing {
         return base;
     }
     let yield_k = (1.0 - notice_duck.clamp(0.0, 1.0) * 0.94).clamp(0.06, 1.0);
     let tau = std::f32::consts::TAU;
     let (u, v) = ((x / w.max(1.0)).clamp(0.0, 1.0), (y / h.max(1.0)).clamp(0.0, 1.0));
+    let real_bass = music_bass.clamp(0.0, 1.0);
+    let real_kick = music_kick.clamp(0.0, 1.0);
     let beat = if music_playing {
-        let pulse = (t * 4.2).sin().powi(2) * (0.65 + 0.35 * (t * 2.1 + 0.7).cos());
-        let wave = 0.5 + 0.5 * (tau * (u * 1.05 - t * 0.54)).cos();
-        (0.24 + 0.76 * pulse) * (0.55 + 0.45 * wave)
+        let pulse = (0.18 + 0.82 * real_bass.max(real_kick * 0.95)).clamp(0.0, 1.0);
+        let wave = 0.5 + 0.5 * (tau * (u * 1.10 - music_phase * 0.42)).cos();
+        (0.28 + 0.72 * pulse) * (0.50 + 0.50 * wave)
     } else {
         0.0
     };
@@ -262,11 +288,11 @@ fn ambient_gradient_blend(
                 w.clamp(0.0, 0.92),
             )
         }
-        model::AmbientGradient::Off => return base,
+        model::AmbientGradient::Off => (0.0, 0.0, 0.0, 0.0),
     };
 
     // 中高负载（42% → 85%+）时在边缘与疾驰光束上渗出暖橙/琥珀高能感，一眼感知负载攀升。
-    if heat > 0.005 {
+    if heat > 0.005 && mode != model::AmbientGradient::Off {
         let warm_r = lerp(255.0, 238.0, light_bg);
         let warm_g = lerp(142.0, 102.0, light_bg);
         let warm_b = lerp(44.0, 32.0, light_bg);
@@ -277,33 +303,93 @@ fn ambient_gradient_blend(
         mix_w = (mix_w + 0.20 * heat * (0.45 + 0.55 * sweep) * yield_k).min(0.96);
     }
 
-    if let Some([tr, tg, tb]) = music_tint {
-        let tint_w = if mode == model::AmbientGradient::Aurora { 0.40 } else { 0.26 };
-        gr = lerp(gr, (tr * 255.0).clamp(0.0, 255.0), tint_w);
-        gg = lerp(gg, (tg * 255.0).clamp(0.0, 255.0), tint_w);
-        gb = lerp(gb, (tb * 255.0).clamp(0.0, 255.0), tint_w);
-        let lift = 1.0 + 0.24 * beat;
-        gr = (gr * lift).min(255.0);
-        gg = (gg * lift).min(255.0);
-        gb = (gb * lift).min(255.0);
+    // 真实音频驱动的音乐律动光浪（融合专辑封面双色 + 低音鼓点扫光 + 波峰动态提亮不透明度）
+    let mut music_alpha_boost = 0.0f32;
+    if music_playing {
+        let tint = music_tint.unwrap_or([0.28, 0.72, 1.0]);
+        let (col_a, col_b) = music_accent_pair(tint, light_bg);
+        let [ar, ag, ab, _] = col_a.to_srgba_unmultiplied();
+        let [br2, bg2, bb2, _] = col_b.to_srgba_unmultiplied();
+
+        let drive = (0.28 + 0.72 * real_bass.max(real_kick)).clamp(0.0, 1.0);
+        let curve = if minimal { 0.0 } else { 0.042 * ((v - 0.5) * std::f32::consts::PI).cos() };
+        let wave_u = (music_phase * 0.44).fract();
+        let d_wave = (u - curve - wave_u).abs().min(1.0 - (u - curve - wave_u).abs());
+        let wave_w = lerp(0.20, 0.13, real_kick);
+        let music_wave = (-(d_wave / wave_w).powi(2)).exp();
+
+        // 左侧封面处随低音向外漫射的暖/冷呼吸光晕，右侧频谱区呼应副色高光
+        let left_bloom = (-((u - 0.07) / 0.23).powi(2)).exp() * (0.42 + 0.58 * real_bass);
+        let right_bloom = (-((u - 0.93) / 0.20).powi(2)).exp() * (0.35 + 0.65 * real_kick.max(real_bass * 0.7));
+        let col_mix = (u * 0.65 + music_wave * 0.35).clamp(0.0, 1.0);
+        let mut mr = lerp(ar as f32, br2 as f32, col_mix);
+        let mut mg = lerp(ag as f32, bg2 as f32, col_mix);
+        let mut mb = lerp(ab as f32, bb2 as f32, col_mix);
+
+        // 波峰高亮向柔白提亮，消除半透明玻璃上的灰暗感
+        let crest_white = (music_wave * (0.28 + 0.42 * real_kick)).clamp(0.0, 0.72);
+        mr = lerp(mr, 248.0, crest_white);
+        mg = lerp(mg, 251.0, crest_white);
+        mb = lerp(mb, 255.0, crest_white);
+
+        let music_shape = if minimal {
+            let center_pulse = (-((u - 0.5) / (0.22 + 0.24 * drive)).powi(2)).exp() * drive;
+            (0.42 + 0.58 * music_wave.max(center_pulse)).clamp(0.0, 1.0)
+        } else {
+            let rim_band = (0.36 + 0.64 * v_rim.max(u_rim * 0.85)).clamp(0.0, 1.0);
+            (music_wave * (0.48 + 0.52 * rim_band) + left_bloom * 0.62 + right_bloom * 0.48).clamp(0.0, 1.0)
+        };
+
+        let blend_k = if minimal {
+            (0.76 + 0.22 * drive) * yield_k
+        } else {
+            (0.56 + 0.34 * drive * music_shape) * lerp(1.0, 0.38, expand) * yield_k
+        };
+        if mix_w < 0.01 {
+            gr = mr;
+            gg = mg;
+            gb = mb;
+        } else {
+            gr = lerp(gr, mr, blend_k.clamp(0.0, 0.92));
+            gg = lerp(gg, mg, blend_k.clamp(0.0, 0.92));
+            gb = lerp(gb, mb, blend_k.clamp(0.0, 0.92));
+        }
+        let music_w = if minimal {
+            (0.86 + 0.12 * drive) * yield_k
+        } else {
+            (0.30 + 0.58 * music_shape * drive) * lerp(1.0, 0.34, expand) * yield_k
+        };
+        mix_w = mix_w.max(music_w).min(0.96);
+        if !minimal {
+            music_alpha_boost = (music_wave * 62.0 + left_bloom * 34.0 + right_bloom * 24.0)
+                * (0.32 + 0.68 * real_kick.max(real_bass))
+                * lerp(1.0, 0.16, expand)
+                * yield_k;
+        }
     }
 
     if minimal {
-        let comet_x = (flow * 0.44).fract();
+        let comet_x = if music_playing { (music_phase * 0.56).fract() } else { (flow * 0.44).fract() };
         let d = (u - comet_x).abs().min(1.0 - (u - comet_x).abs());
-        let crest = (-(d / 0.14).powi(2)).exp();
-        let boost = lerp(82.0, 56.0, light_bg) * yield_k;
+        let crest = (-(d / if music_playing { 0.16 } else { 0.14 }).powi(2)).exp();
+        let music_extra = if music_playing { 44.0 * real_kick.max(real_bass * 0.8) } else { 0.0 };
+        let boost = (lerp(82.0, 56.0, light_bg) + music_extra) * yield_k;
         gr = (gr + boost * crest).min(255.0);
         gg = (gg + boost * crest).min(255.0);
         gb = (gb + (boost + 6.0 * yield_k) * crest).min(255.0);
-        mix_w = (mix_w + 0.18 * crest * yield_k).min(0.96);
+        mix_w = (mix_w + 0.18 * crest * yield_k).min(0.98);
     }
 
     let [br, bg, bb, ba] = base.to_srgba_unmultiplied();
     let out_r = lerp(br as f32, gr, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_g = lerp(bg as f32, gg, mix_w).round().clamp(0.0, 255.0) as u8;
     let out_b = lerp(bb as f32, gb, mix_w).round().clamp(0.0, 255.0) as u8;
-    let out_a = if minimal { ba.max(236) } else { ba };
+    let out_a = if minimal {
+        ba.max(240)
+    } else {
+        ((ba as f32) + music_alpha_boost).round().clamp(ba as f32, 236.0) as u8
+    };
+    let _ = t;
     Color32::from_rgba_unmultiplied(out_r, out_g, out_b, out_a)
 }
 
@@ -1262,9 +1348,20 @@ pub struct App {
     pub(crate) ly_worker: Option<std::thread::JoinHandle<()>>,
     pub(crate) show_lyrics: bool,
     island_lyric_layout: Option<std::sync::Arc<egui::Galley>>,
+    island_lyric_text: String,
+    prev_island_lyric: Option<(std::sync::Arc<egui::Galley>, f64)>,
+    lyric_transition_at: f64,
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
+    audio_monitor: Option<crate::audio_spectrum::Monitor>,
+    pub audio_spectrum: crate::audio_spectrum::SpectrumFrame,
+    music_bars: [Spring; crate::audio_spectrum::BANDS],
+    music_bass_env: f32,
+    music_kick_env: f32,
+    music_beat_phase: f32,
+    pub(crate) music_track_pop: Spring,
+    music_last_track: String,
 
     forced_open_until:f64,
     pub settings_open:bool,
@@ -1466,9 +1563,20 @@ impl App {
             ly_worker: None,
             show_lyrics: initial_lyrics,
             island_lyric_layout: None,
+            island_lyric_text: String::new(),
+            prev_island_lyric: None,
+            lyric_transition_at: -10.0,
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
+            audio_monitor: None,
+            audio_spectrum: crate::audio_spectrum::SpectrumFrame::default(),
+            music_bars: std::array::from_fn(|_| Spring::from_response(0.0, 0.135, 0.74)),
+            music_bass_env: 0.0,
+            music_kick_env: 0.0,
+            music_beat_phase: 0.0,
+            music_track_pop: Spring::from_response(1.0, 0.32, 0.76),
+            music_last_track: String::new(),
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, backdrop_rgb:[0.12,0.14,0.18], notice_duck:0.0, ambient_load:0.0, ambient_phase:0.0, download: Default::default(), download_monitor: None, download_progress: anim::Spring::from_response(0.0, 0.34, 0.90), download_alpha: 0.0, download_completed_seq: 0, download_done_path: None, classic_live_blur:false, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
             listener_status: "尚未连接".into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE_W.0,CLOSE_W.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
@@ -2067,6 +2175,27 @@ impl App {
         }
     }
 
+    pub fn start_audio_monitor(&mut self) {
+        if self.audio_monitor.is_none() {
+            self.audio_monitor = Some(crate::audio_spectrum::Monitor::start());
+        }
+    }
+
+    pub(crate) fn music_palette(&self) -> (Color32, Color32) {
+        let bg = self.backdrop_rgb;
+        let bg_luma = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]).clamp(0.0, 1.0);
+        let light_bg = smoothstep(0.30, 0.78, bg_luma);
+        music_accent_pair(self.fluid.current_tint(), light_bg)
+    }
+
+    pub(crate) fn music_bar_levels(&self) -> [f32; crate::audio_spectrum::BANDS] {
+        std::array::from_fn(|i| self.music_bars[i].pos.clamp(0.0, 1.0))
+    }
+
+    pub(crate) fn music_audio_pulse(&self) -> (f32, f32) {
+        (self.music_bass_env.clamp(0.0, 1.0), self.music_kick_env.clamp(0.0, 1.0))
+    }
+
     pub fn save_window_before_exit(&self){self.window_layout().close();}
 
     #[cfg(windows)]
@@ -2271,17 +2400,36 @@ impl App {
     }
 
     fn update_island_lyric_layout(&mut self,ctx:&egui::Context) {
-        if !self.island_lyrics_active(){self.island_lyric_layout=None;return;}
+        if !self.island_lyrics_active(){
+            self.island_lyric_layout=None;
+            self.prev_island_lyric=None;
+            self.island_lyric_text.clear();
+            return;
+        }
         let current=self.island_lyric();
         let lyrics=self.ly.lyrics.as_ref().filter(|lyrics|lyric_key_matches(&self.ly.key,&self.media)
             && lyrics.synced && lyrics.lines.iter().any(|line|!line.text.trim().is_empty()));
-        let title=lyrics.is_none();
-        let text=if let Some((_,line))=current {line}
-            else if let Some(lyrics)=lyrics {
-                if lyrics.index_at(self.lyric_position()).is_none() {"前奏"}
-                else {"间奏"}
-            } else {self.media.title.trim()};
-        let ink=if current.is_some()||title{theme::WHITE}else{theme::GRAY};
+        let title_fallback = if self.media.artist.trim().is_empty() {
+            self.media.title.trim().to_owned()
+        } else {
+            format!("{} · {}", self.media.title.trim(), self.media.artist.trim())
+        };
+        let is_title = current.is_none();
+        let text_owned = if let Some((_, line)) = current {
+            line.to_owned()
+        } else if lyrics.is_some() {
+            // 间奏/前奏优雅显示「歌名 · 歌手」，不再单调显示「前奏/间奏」
+            if !title_fallback.is_empty() {
+                title_fallback
+            } else if lyrics.unwrap().index_at(self.lyric_position()).is_none() {
+                "前奏".to_owned()
+            } else {
+                "间奏".to_owned()
+            }
+        } else {
+            title_fallback
+        };
+        let ink=if current.is_some() || lyrics.is_none() {theme::WHITE}else{Color32::from_rgb(218, 224, 232)};
         let layout=|text:String| {
             // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换，否则折行后第一行会是句子的结尾（#200）。
             let font=theme::font(11.0,W::Semibold);
@@ -2289,10 +2437,11 @@ impl App {
             let mut job=egui::text::LayoutJob::simple(text,font,ink,LYRIC_BAR_W-80.0);
             job.halign=egui::Align::Center;
             job.wrap.break_anywhere=true;
-            if title {job.wrap.max_rows=1;}
+            if is_title {job.wrap.max_rows=1;}
             ctx.fonts(|fonts|fonts.layout_job(job))
         };
-        let mut galley=layout(text.to_owned());
+        let mut galley=layout(text_owned.clone());
+        let mut shown_key = text_owned;
         if let Some((index,_))=current.filter(|_|galley.rows.len()>1) {
             let lyrics=self.ly.lyrics.as_ref().unwrap();
             let start=lyrics.lines[index].t;
@@ -2303,7 +2452,23 @@ impl App {
             let mut count=0;
             let page=galley.rows.iter().position(|row|{count+=row.glyphs.len();progress*(total as f32)<count as f32}).unwrap_or(galley.rows.len()-1);
             let segment=galley.rows[page].glyphs.iter().map(|glyph|glyph.chr).collect::<String>();
-            galley=layout(segment.trim().to_owned());
+            let trimmed = segment.trim().to_owned();
+            shown_key = trimmed.clone();
+            galley=layout(trimmed);
+        }
+        if shown_key != self.island_lyric_text {
+            if let Some(old) = self.island_lyric_layout.take() {
+                if !self.island_lyric_text.is_empty() && bar::animations_enabled() {
+                    self.prev_island_lyric = Some((old, self.t));
+                    self.lyric_transition_at = self.t;
+                }
+            }
+            self.island_lyric_text = shown_key;
+        }
+        if let Some((_, at)) = &self.prev_island_lyric {
+            if self.t - *at >= 0.36 {
+                self.prev_island_lyric = None;
+            }
         }
         self.island_lyric_layout=Some(galley);
     }
@@ -2446,6 +2611,57 @@ impl App {
             let load_speed = 0.48 + 3.12 * self.ambient_load.powf(0.85);
             let music_boost = if self.media.playing && self.media.is_music() { 0.45 } else { 0.0 };
             self.ambient_phase = (self.ambient_phase + dt * (load_speed + music_boost)) % 10_000.0;
+        }
+        // 同步 WASAPI 真实音频频谱：仅在播歌时开启回环采集，驱动 6 根弹簧声波柱、封面光晕与背景鼓点扫光。
+        let music_active = self.media.playing && self.media.is_music();
+        if let Some(mon) = &self.audio_monitor {
+            mon.set_active(music_active);
+            self.audio_spectrum = if music_active { mon.snapshot() } else { Default::default() };
+        }
+        let track_key = format!("{}|{}", self.media.title, self.media.artist);
+        if !self.media.title.is_empty() && track_key != self.music_last_track {
+            if !self.music_last_track.is_empty() && bar::animations_enabled() {
+                self.music_track_pop.pos = 0.86;
+                self.music_track_pop.vel = 2.6;
+                self.music_track_pop.target = 1.0;
+            }
+            self.music_last_track = track_key;
+        }
+        self.music_track_pop.target = 1.0;
+        if bar::animations_enabled() {
+            self.music_track_pop.step(dt);
+        } else {
+            self.music_track_pop.snap(1.0);
+        }
+        let (target_bass, target_kick, target_bands) = if music_active {
+            if self.audio_spectrum.live {
+                (self.audio_spectrum.bass, self.audio_spectrum.beat_kick, self.audio_spectrum.bands)
+            } else {
+                // 缓冲/静音间奏期的极柔和呼吸底噪，真实音频一到立刻无缝切入真频谱
+                let tt = self.t as f32;
+                let gentle = std::array::from_fn(|i| {
+                    (0.10 + 0.08 * (tt * (2.6 + i as f32 * 0.45) + i as f32 * 1.1).sin().abs()).clamp(0.0, 0.25)
+                });
+                (0.14, 0.05, gentle)
+            }
+        } else {
+            (0.0, 0.0, [0.0; crate::audio_spectrum::BANDS])
+        };
+        let env_up = if target_bass > self.music_bass_env { 24.0 } else { 7.5 };
+        self.music_bass_env = anim::approach(self.music_bass_env, target_bass, env_up, dt);
+        let kick_rate = if target_kick > self.music_kick_env { 30.0 } else { 9.5 };
+        self.music_kick_env = anim::approach(self.music_kick_env, target_kick, kick_rate, dt);
+        for (i, bar) in self.music_bars.iter_mut().enumerate() {
+            bar.target = target_bands[i].clamp(0.0, 1.0);
+            if bar::animations_enabled() {
+                bar.step(dt);
+            } else {
+                bar.snap(bar.target);
+            }
+        }
+        if music_active && bar::animations_enabled() {
+            let beat_speed = 0.62 + self.music_bass_env * 1.75 + self.music_kick_env * 2.35;
+            self.music_beat_phase = (self.music_beat_phase + dt * beat_speed) % 10_000.0;
         }
         // 同步后台下载监测状态：平滑驱动整岛进度条，并在下载完成时触发翠绿流光脉冲与可点击提示。
         if let Some(mon) = &self.download_monitor {
@@ -2751,7 +2967,6 @@ impl App {
             }
         }
         let ambient_music_tint = self.settings.skin != model::Skin::Fluid
-            && self.settings.ambient_gradient != model::AmbientGradient::Off
             && self.media.is_music();
         if self.settings.skin == model::Skin::Fluid || ambient_music_tint {
             if self.settings.skin == model::Skin::Fluid {
@@ -2997,7 +3212,8 @@ impl App {
         let animating=transitioning || ambient || media_playing_bar || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变随屏幕刷新率（60/120/144/240Hz），展开媒体/歌词 30 帧，小表情 20 帧，收起播放小条 12 帧，睡眠 10 帧，静态保持 1 帧。
         let interactive_hz = interactive_refresh_hz();
-        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/interactive_hz}else if ambient{1.0/30.0}else if media_playing_bar{1.0/12.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
+        let music_live_fps = (media_playing_bar || (minimal_pill && self.media.playing && self.media.is_music()) || (self.open && self.page == 0 && self.media.playing)) && bar::animations_enabled();
+        let repaint_after=std::time::Duration::from_secs_f64(if transitioning{1.0/interactive_hz}else if music_live_fps{1.0/interactive_hz.min(60.0)}else if ambient{1.0/30.0}else if media_playing_bar{1.0/12.0}else if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0});
         cmds.append(&mut self.pending);
         let next_hit=if side {self.side_hit_rect(win,self.progress())} else {self.hit_rect(cx,top,self.progress())};
         if page_before!=self.page && self.open {
@@ -3324,6 +3540,9 @@ impl App {
         let minimal = rect.height() < 8.0;
         let music_playing = self.media.playing && self.media.is_music();
         let music_tint = music_playing.then(|| self.fluid.current_tint());
+        let music_bass = if music_playing { self.music_bass_env } else { 0.0 };
+        let music_kick = if music_playing { self.music_kick_env } else { 0.0 };
+        let music_phase = if bar::animations_enabled() { self.music_beat_phase } else { 0.0 };
         let anim_t = if bar::animations_enabled() { self.t as f32 } else { 0.0 };
         let anim_flow = if bar::animations_enabled() { self.ambient_phase } else { 0.0 };
         let anim_load = self.ambient_load;
@@ -3354,7 +3573,7 @@ impl App {
                 let expand = self.progress().clamp(0.0, 1.0);
                 let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
                     let base = classic_surface_color(x, y, w, h, ex, use_pill, alpha);
-                    let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck);
+                    let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, music_bass, music_kick, music_phase, bg_rgb, duck);
                     download_progress_blend(col, x, y, w, h, ex, anim_t, dl_progress, dl_alpha, minimal, bg_rgb)
                 });
                 painter.add(egui::Shape::mesh(mesh));
@@ -3387,7 +3606,7 @@ impl App {
             let use_pill = pill || minimal;
             let expand = self.progress().clamp(0.0, 1.0);
             let mesh = build_shaded_body_mesh(rect, self.dock(), use_pill, flare, flare_h, radius, feather, expand, &|x, y, w, h, ex| {
-                let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, bg_rgb, duck);
+                let col = ambient_gradient_blend(base, x, y, w, h, ex, anim_t, anim_flow, anim_load, grad_mode, minimal, music_playing, music_tint, music_bass, music_kick, music_phase, bg_rgb, duck);
                 download_progress_blend(col, x, y, w, h, ex, anim_t, dl_progress, dl_alpha, minimal, bg_rgb)
             });
             painter.add(egui::Shape::mesh(mesh));
@@ -3903,26 +4122,47 @@ impl App {
             let width=self.w.pos.max(content_width);
             let left=local_cx-width/2.0;
             let center_y=BAR_H/2.0;
+            let (col_a, col_b) = self.music_palette();
+            let (bass, kick) = self.music_audio_pulse();
+            let pop_k = self.music_track_pop.pos.clamp(0.84, 1.08);
+            let art_card = c.scaled(left + 22.0, center_y, pop_k);
+            paint::cover_beat_halo(&art_card, left + 12.0, center_y - 10.0, 20.0, 20.0, 5.0, col_a, col_b, bass, kick);
             if let Some((image,texture))=&self.music_artwork {
                 let [width,height]=image.size;
                 let uv_size=if width>height {egui::vec2(height as f32/width as f32,1.0)}else{egui::vec2(1.0,width as f32/height as f32)};
                 let uv=Rect::from_center_size(Pos2::new(0.5,0.5),uv_size);
-                c.painter.add(egui::epaint::RectShape::filled(c.rect(left+12.0,center_y-10.0,20.0,20.0),5.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
+                art_card.painter.add(egui::epaint::RectShape::filled(art_card.rect(left+12.0,center_y-10.0,20.0,20.0),5.0*art_card.s,Color32::WHITE).with_texture(texture.id(),uv));
             } else {
-                c.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
-                paint::note(&c,left+22.0,center_y,13.0,theme::WHITE);
+                art_card.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
+                paint::note(&art_card,left+22.0,center_y,13.0,theme::WHITE);
             }
-            let index=lyric.unwrap_or(0);
-            let id=egui::Id::new("island-lyric-line");
-            if !self.ly.island_animation_started {
-                c.ui.ctx().animate_value_with_time(id,index as f32,0.0);
-                self.ly.island_animation_started=true;
+            // 丝滑歌词换句：旧词柔和上浮淡出，新词弹簧感推入（裁剪在歌词槽内避免溢出圆角）
+            let slot_x = left + 36.0;
+            let slot_w = (content_width - 74.0).max(40.0);
+            let lyric_clip = c.clipped(slot_x, 2.0, slot_w, BAR_H - 4.0);
+            let tr = if bar::animations_enabled() {
+                ((self.t - self.lyric_transition_at) / 0.34).clamp(0.0, 1.0) as f32
+            } else {
+                1.0
+            };
+            let ease_in = 1.0 - (1.0 - tr).powi(3);
+            let in_alpha = smoothstep(0.0, 0.72, tr);
+            let in_y_off = (1.0 - ease_in) * 7.5;
+            if let Some((old_galley, old_at)) = &self.prev_island_lyric {
+                let old_tr = ((self.t - *old_at) / 0.32).clamp(0.0, 1.0) as f32;
+                let out_alpha = (1.0 - old_tr).powf(1.55);
+                if out_alpha > 0.01 {
+                    let out_y_off = -7.0 * (1.0 - (1.0 - old_tr).powi(2));
+                    let old_pos = lyric_clip.pos(left + content_width - LYRIC_BAR_W / 2.0, center_y - old_galley.size().y / 2.0 + out_y_off);
+                    let old_tint = paint::alpha(if lyric.is_some() { theme::WHITE } else { theme::GRAY }, out_alpha * lyric_alpha);
+                    lyric_clip.painter.galley(old_pos, old_galley.clone(), old_tint);
+                }
             }
-            let shown=c.ui.ctx().animate_value_with_time(id,index as f32,0.18);
-            let fade=1.0-(index as f32-shown).abs().min(1.0);
-            let position=c.pos(left+content_width-LYRIC_BAR_W/2.0,center_y-galley.size().y/2.0+(1.0-fade)*3.0);
-            c.painter.galley(position,galley,if lyric.is_some(){theme::WHITE}else{theme::GRAY});
-            paint::playback_bars(&c,left+content_width-21.0,center_y,self.t,self.media.playing,theme::WHITE);
+            let position = lyric_clip.pos(left + content_width - LYRIC_BAR_W / 2.0, center_y - galley.size().y / 2.0 + in_y_off);
+            let in_tint = paint::alpha(if lyric.is_some() { theme::WHITE } else { Color32::from_rgb(225, 230, 238) }, in_alpha * lyric_alpha);
+            lyric_clip.painter.galley(position, galley, in_tint);
+            let bars = self.music_bar_levels();
+            paint::playback_bars_spectrum(&c, left + content_width - 21.0, center_y, &bars, self.media.playing, col_a, col_b, kick, 16.5);
             if self.pomo.running {
                 let alpha=smoothstep(0.88,1.0,(width-content_width)/self.lyric_focus_space());
                 crate::focus_bar::draw(&c.faded(alpha),left+width-14.0-crate::focus_bar::LYRIC_WIDTH/2.0,center_y,self.t,&self.pomo,self.phase_secs(self.pomo.phase),true);
@@ -4006,7 +4246,10 @@ impl App {
         if has_music && (p>0.1 || layout.x[bar::MUSIC].is_some()) {
             let x=lerp(local_cx+layout.x[bar::MUSIC].unwrap_or(0.0),367.0,m);
             let y=lerp(15.0,18.0,m);
-            paint::playback_bars(base,x,y,self.t,self.media.playing,theme::WHITE);
+            let (col_a, col_b) = self.music_palette();
+            let (_, kick) = self.music_audio_pulse();
+            let bars = self.music_bar_levels();
+            paint::playback_bars_spectrum(base, x, y, &bars, self.media.playing, col_a, col_b, kick, 13.5);
             if self.open && reveal>0.6 && base.hit(x-13.0,y-14.0,26.0,28.0,"header-music")
                 .on_hover_text(if self.settings.visible_pages[0]{"返回音乐播放页"}else{"打开音乐设置"})
                 .on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){self.show_page(0);}

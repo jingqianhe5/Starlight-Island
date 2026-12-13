@@ -7,6 +7,7 @@
 
 pub mod display_layout;
 pub mod downloads;
+pub mod audio_spectrum;
 pub mod diagnostics_tool;
 pub mod rtl_text;
 mod mail_privacy;

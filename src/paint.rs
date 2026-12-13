@@ -564,6 +564,81 @@ pub fn playback_bars(c:&Card,cx:f32,cy:f32,time:f64,playing:bool,color:Color32) 
     }
 }
 
+/// 真实 6 频段封面主色频谱声波：每根柱子独立响应低/中/高频能量并由弹簧驱动回落，
+/// 鼓点峰值时泛出柔和发光晕染。
+#[allow(clippy::too_many_arguments)]
+pub fn playback_bars_spectrum(
+    c: &Card,
+    cx: f32,
+    cy: f32,
+    bands: &[f32; 6],
+    playing: bool,
+    color_a: Color32,
+    color_b: Color32,
+    kick: f32,
+    max_h: f32,
+) {
+    let pitch = 3.35;
+    let bar_w = 2.05;
+    let total_w = pitch * 5.0 + bar_w;
+    let start_x = cx - total_w * 0.5;
+    let min_h = (max_h * 0.21).max(3.0);
+    let kick_k = kick.clamp(0.0, 1.0);
+    for (i, &lvl) in bands.iter().enumerate() {
+        let frac = i as f32 / 5.0;
+        let base_col = mix(color_a, color_b, frac);
+        let level = if playing { lvl.clamp(0.0, 1.0) } else { 0.0 };
+        let h = min_h + level * (max_h - min_h);
+        let x = start_x + i as f32 * pitch;
+        let y = cy - h * 0.5;
+        let lift = (level * 0.28 + kick_k * 0.26).clamp(0.0, 0.58);
+        let col = mix(base_col, Color32::WHITE, lift);
+        if playing && (level > 0.34 || kick_k > 0.28) {
+            let glow_a = ((level * 0.26 + kick_k * 0.18).clamp(0.0, 0.42));
+            c.fill(x - 1.1, y - 1.2, bar_w + 2.2, h + 2.4, (bar_w + 2.2) * 0.5, alpha(col, glow_a));
+        }
+        c.fill(x, y, bar_w, h, bar_w * 0.5, col);
+    }
+}
+
+/// 专辑封面背后的真实低音呼吸光晕（收起胶囊 20px 封面与展开大卡片封面共用）。
+#[allow(clippy::too_many_arguments)]
+pub fn cover_beat_halo(
+    c: &Card,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    color_a: Color32,
+    color_b: Color32,
+    bass: f32,
+    kick: f32,
+) {
+    let pulse = (bass * 0.65 + kick * 0.65).clamp(0.0, 1.0);
+    if pulse <= 0.02 {
+        return;
+    }
+    let outer_pad = 2.4 + pulse * (w * 0.14).clamp(2.8, 7.5);
+    let inner_pad = 1.0 + pulse * (w * 0.065).clamp(1.4, 3.8);
+    c.fill(
+        x - outer_pad,
+        y - outer_pad,
+        w + outer_pad * 2.0,
+        h + outer_pad * 2.0,
+        radius + outer_pad * 0.65,
+        alpha(color_a, 0.12 + pulse * 0.18),
+    );
+    c.fill(
+        x - inner_pad,
+        y - inner_pad,
+        w + inner_pad * 2.0,
+        h + inner_pad * 2.0,
+        radius + inner_pad * 0.55,
+        alpha(mix(color_a, color_b, 0.45), 0.18 + pulse * 0.24),
+    );
+}
+
 pub fn speaker(c:&Card,cx:f32,cy:f32,muted:bool,color:Color32) {
     c.fill(cx-7.0,cy-2.8,4.0,5.6,0.8,color);
     c.poly(&[(cx-4.0,cy-2.8),(cx+0.5,cy-6.0),(cx+0.5,cy+6.0),(cx-4.0,cy+2.8)],color);

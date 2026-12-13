@@ -45,14 +45,22 @@ impl App {
         let playing_t=ctx.animate_bool_with_time(egui::Id::new("np-playing"),np.playing,0.22);
         let art_size=if with_lyrics {44.0}else{62.0};
         let art_y=if with_lyrics {23.0}else{13.0};
+        let (col_a, col_b) = self.music_palette();
+        let (bass, kick) = self.music_audio_pulse();
+        let bars = self.music_bar_levels();
+        let pop_k = self.music_track_pop.pos.clamp(0.86, 1.08);
+        let art_card = c.scaled(44.0 + art_size * 0.5, art_y + art_size * 0.5, pop_k);
+        if has && np.playing {
+            paint::cover_beat_halo(&art_card, 44.0, art_y, art_size, art_size, 10.0, col_a, col_b, bass, kick);
+        }
         if let Some((image,texture))=&self.music_artwork {
             let [w,h]=image.size;
             let (uw,vh)=if w>h {(h as f32/w as f32,1.0)}else{(1.0,w as f32/h as f32)};
             let uv=Rect::from_center_size(Pos2::new(0.5,0.5),egui::vec2(uw,vh));
-            c.painter.add(egui::epaint::RectShape::filled(c.rect(44.0,art_y,art_size,art_size),10.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
+            art_card.painter.add(egui::epaint::RectShape::filled(art_card.rect(44.0,art_y,art_size,art_size),10.0*art_card.s,Color32::WHITE).with_texture(texture.id(),uv));
         } else if has {
             let (a,b)=cover_colors(&np.title);
-            let cc=c.clipped(44.0,art_y,art_size,art_size);
+            let cc=art_card.clipped(44.0,art_y,art_size,art_size);
             cc.vgrad(44.0,art_y,art_size,art_size,10.0,a,b);
             paint::note(&cc,44.0+art_size/2.0,art_y+art_size/2.0,art_size*0.39,Color32::from_white_alpha(235));
         } else {
@@ -64,11 +72,15 @@ impl App {
             c.text(121.0,47.0,"暂无音乐",14.0,W::Bold,theme::WHITE,H::Left);
         } else {
             let text_x=if with_lyrics {99.0}else{121.0};
-            let text_width=if with_lyrics {123.0}else{220.0};
+            let text_width=if with_lyrics {123.0}else{212.0};
             let title_size=if with_lyrics {12.0}else{14.0};
             c.text(text_x,if with_lyrics {41.0}else{53.0},&c.fit(&np.title,title_size,W::Bold,text_width),title_size,W::Bold,theme::WHITE,H::Left);
             c.text(text_x,if with_lyrics {57.0}else{67.0},&c.fit(&np.artist,size::BODY,W::Regular,text_width),size::BODY,W::Regular,theme::GRAY,H::Left);
-            if with_lyrics {self.draw_music_lyrics(c);}
+            if with_lyrics {
+                self.draw_music_lyrics(c);
+            } else {
+                paint::playback_bars_spectrum(c, 362.0, 52.0, &bars, np.playing, col_a, col_b, kick, 22.0);
+            }
         }
 
         let tc=if has {theme::WHITE}else{Color32::from_rgb(78,78,82)};
@@ -107,8 +119,23 @@ impl App {
                 self.fluid.set_seek((has && frac>0.0).then_some((pos.x,pos.y)),hot);
             }
         }else{
-        if frac>0.0 {c.fill(bx,by-th/2.0,(bw*frac).max(th),th,th/2.0,theme::WHITE);}
-        if bh>0.01 {c.faded(bh).circle(bx+bw*frac,by,4.5,theme::WHITE);}
+            if frac>0.0 {
+                let fill_col = if np.playing {
+                    mix(col_a, Color32::WHITE, (0.34 + kick * 0.30).clamp(0.0, 0.72))
+                } else {
+                    theme::WHITE
+                };
+                let fill_w = (bw * frac).max(th);
+                if np.playing && (bass > 0.25 || kick > 0.22) {
+                    let glow_a = (0.14 + bass * 0.14 + kick * 0.18).clamp(0.0, 0.42);
+                    c.fill(bx, by - th * 0.95, fill_w, th * 1.9, th * 0.95, paint::alpha(col_b, glow_a));
+                }
+                c.fill(bx, by - th / 2.0, fill_w, th, th / 2.0, fill_col);
+                if np.playing && kick > 0.18 {
+                    c.circle(bx + bw * frac, by, th * 0.85 + kick * 1.4, paint::alpha(Color32::WHITE, 0.35 + kick * 0.45));
+                }
+            }
+            if bh>0.01 {c.faded(bh).circle(bx+bw*frac,by,4.5,theme::WHITE);}
         }
         if bar.clicked() || bar.drag_stopped() {
             if let Some(position)=seek_position {
