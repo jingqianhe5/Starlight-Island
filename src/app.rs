@@ -1351,8 +1351,12 @@ pub struct App {
     pub(crate) show_lyrics: bool,
     island_lyric_layout: Option<std::sync::Arc<egui::Galley>>,
     island_lyric_text: String,
-    prev_island_lyric: Option<(std::sync::Arc<egui::Galley>, f64)>,
+    prev_island_lyric_text: String,
     lyric_transition_at: f64,
+    lyric_in_y: Spring,
+    lyric_in_scale: Spring,
+    lyric_karaoke_p: f32,
+    pub(crate) music_lyrics_scroll: Spring,
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
@@ -1566,8 +1570,12 @@ impl App {
             show_lyrics: initial_lyrics,
             island_lyric_layout: None,
             island_lyric_text: String::new(),
-            prev_island_lyric: None,
+            prev_island_lyric_text: String::new(),
             lyric_transition_at: -10.0,
+            lyric_in_y: Spring::from_response(0.0, 0.48, 0.78),
+            lyric_in_scale: Spring::from_response(1.0, 0.48, 0.82),
+            lyric_karaoke_p: 1.0,
+            music_lyrics_scroll: Spring::from_response(0.0, 0.48, 0.82),
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
@@ -2404,8 +2412,9 @@ impl App {
     fn update_island_lyric_layout(&mut self,ctx:&egui::Context) {
         if !self.island_lyrics_active(){
             self.island_lyric_layout=None;
-            self.prev_island_lyric=None;
+            self.prev_island_lyric_text.clear();
             self.island_lyric_text.clear();
+            self.lyric_karaoke_p = 1.0;
             return;
         }
         let current=self.island_lyric();
@@ -2444,33 +2453,56 @@ impl App {
         };
         let mut galley=layout(text_owned.clone());
         let mut shown_key = text_owned;
-        if let Some((index,_))=current.filter(|_|galley.rows.len()>1) {
+        let mut karaoke_p = 1.0f32;
+        if let Some((index,_))=current {
             let lyrics=self.ly.lyrics.as_ref().unwrap();
             let start=lyrics.lines[index].t;
-            let end=lyrics.lines.iter().skip(index+1).find(|line|line.t>start).map_or(self.media.duration as f32,|line|line.t);
-            let progress=if end>start {((self.lyric_position()-start)/(end-start)).clamp(0.0,1.0)}else{0.0};
-            // 按当前句的时间范围与各段字数切换，暂停和跳转直接跟随播放位置。
-            let total:usize=galley.rows.iter().map(|row|row.glyphs.len()).sum();
-            let mut count=0;
-            let page=galley.rows.iter().position(|row|{count+=row.glyphs.len();progress*(total as f32)<count as f32}).unwrap_or(galley.rows.len()-1);
-            let segment=galley.rows[page].glyphs.iter().map(|glyph|glyph.chr).collect::<String>();
-            let trimmed = segment.trim().to_owned();
-            shown_key = trimmed.clone();
-            galley=layout(trimmed);
-        }
-        if shown_key != self.island_lyric_text {
-            if let Some(old) = self.island_lyric_layout.take() {
-                if !self.island_lyric_text.is_empty() && bar::animations_enabled() {
-                    self.prev_island_lyric = Some((old, self.t));
-                    self.lyric_transition_at = self.t;
+            let raw_end=lyrics.lines.iter().skip(index+1).find(|line|line.t>start).map_or(self.media.duration as f32,|line|line.t);
+            let end = if raw_end > start { raw_end.min(start + 14.0) } else { start + 4.5 };
+            let line_progress = ((self.lyric_position() - start) / (end - start).max(0.25)).clamp(0.0, 1.0);
+            if galley.rows.len() > 1 {
+                // 按当前句的时间范围与各段字数切换，并计算本分段内的精确卡拉OK点亮进度。
+                let total:usize=galley.rows.iter().map(|row|row.glyphs.len()).sum::<usize>().max(1);
+                let mut before = 0usize;
+                let mut seg_len = 1usize;
+                let mut page = galley.rows.len() - 1;
+                for (r_idx, row) in galley.rows.iter().enumerate() {
+                    let len = row.glyphs.len().max(1);
+                    if line_progress * (total as f32) < (before + len) as f32 || r_idx == galley.rows.len() - 1 {
+                        page = r_idx;
+                        seg_len = len;
+                        break;
+                    }
+                    before += len;
                 }
+                let seg_lo = before as f32 / total as f32;
+                let seg_hi = (before + seg_len) as f32 / total as f32;
+                karaoke_p = ((line_progress - seg_lo) / (seg_hi - seg_lo).max(0.01)).clamp(0.0, 1.0);
+                let segment=galley.rows[page].glyphs.iter().map(|glyph|glyph.chr).collect::<String>();
+                let trimmed = segment.trim().to_owned();
+                shown_key = trimmed.clone();
+                galley=layout(trimmed);
+            } else {
+                karaoke_p = line_progress;
+            }
+        }
+        self.lyric_karaoke_p = karaoke_p;
+        if shown_key != self.island_lyric_text {
+            if !self.island_lyric_text.is_empty() && bar::animations_enabled() {
+                self.prev_island_lyric_text = self.island_lyric_text.clone();
+                self.lyric_transition_at = self.t;
+                // 0.48s 丝绒阻尼轻过冲弹簧：新词自下轻盈推入并带约 1px 柔和落位缓冲
+                self.lyric_in_y.pos = 11.5;
+                self.lyric_in_y.vel = -8.0;
+                self.lyric_in_y.target = 0.0;
+                self.lyric_in_scale.pos = 0.90;
+                self.lyric_in_scale.vel = 0.35;
+                self.lyric_in_scale.target = 1.0;
             }
             self.island_lyric_text = shown_key;
         }
-        if let Some((_, at)) = &self.prev_island_lyric {
-            if self.t - *at >= 0.36 {
-                self.prev_island_lyric = None;
-            }
+        if !self.prev_island_lyric_text.is_empty() && self.t - self.lyric_transition_at >= 0.44 {
+            self.prev_island_lyric_text.clear();
         }
         self.island_lyric_layout=Some(galley);
     }
@@ -2630,10 +2662,16 @@ impl App {
             self.music_last_track = track_key;
         }
         self.music_track_pop.target = 1.0;
+        self.lyric_in_y.target = 0.0;
+        self.lyric_in_scale.target = 1.0;
         if bar::animations_enabled() {
             self.music_track_pop.step(dt);
+            self.lyric_in_y.step(dt);
+            self.lyric_in_scale.step(dt);
         } else {
             self.music_track_pop.snap(1.0);
+            self.lyric_in_y.snap(0.0);
+            self.lyric_in_scale.snap(1.0);
         }
         let (target_bass, target_kick, target_bands) = if music_active {
             if self.audio_spectrum.live {
@@ -4138,31 +4176,96 @@ impl App {
                 art_card.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
                 paint::note(&art_card,left+22.0,center_y,13.0,theme::WHITE);
             }
-            // 丝滑歌词换句：旧词柔和上浮淡出，新词弹簧感推入（裁剪在歌词槽内避免溢出圆角）
+            // Apple Music 丝绒阻尼弹簧换句 + 像素级三层羽化卡拉OK进度点亮
             let slot_x = left + 36.0;
             let slot_w = (content_width - 74.0).max(40.0);
-            let lyric_clip = c.clipped(slot_x, 2.0, slot_w, BAR_H - 4.0);
-            let tr = if bar::animations_enabled() {
-                ((self.t - self.lyric_transition_at) / 0.34).clamp(0.0, 1.0) as f32
+            let lyric_clip = c.clipped(slot_x, 1.0, slot_w, BAR_H - 2.0);
+            let lyric_cx = left + content_width - LYRIC_BAR_W / 2.0;
+            let layout_scaled = |text: &str, scale_k: f32| {
+                let font = theme::font((11.0 * scale_k).clamp(8.5, 13.0), W::Semibold);
+                let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, Color32::WHITE, LYRIC_BAR_W - 80.0);
+                job.halign = egui::Align::Center;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                c.ui.ctx().fonts(|fonts| fonts.layout_job(job))
+            };
+            // 1) 旧词向上轻浮微缩 + 真实透明度渐隐
+            if !self.prev_island_lyric_text.is_empty() && bar::animations_enabled() {
+                let out_tr = ((self.t - self.lyric_transition_at) / 0.42).clamp(0.0, 1.0) as f32;
+                let out_alpha = (1.0 - out_tr).powf(1.85) * lyric_alpha;
+                if out_alpha > 0.01 {
+                    let out_ease = 1.0 - (1.0 - out_tr).powi(3);
+                    let out_y_off = -11.5 * out_ease;
+                    let out_scale = lerp(1.0, 0.86, out_ease);
+                    let old_g = layout_scaled(&self.prev_island_lyric_text, out_scale);
+                    let old_pos = lyric_clip.pos(lyric_cx, center_y - old_g.size().y / 2.0 + out_y_off);
+                    lyric_clip.painter.galley_with_override_text_color(
+                        old_pos,
+                        old_g,
+                        paint::alpha(Color32::from_rgb(232, 238, 248), out_alpha),
+                    );
+                }
+            }
+            // 2) 新词弹簧推入 + 纵深放大 + 柔和卡拉OK进度点亮
+            let in_tr = if bar::animations_enabled() {
+                ((self.t - self.lyric_transition_at) / 0.36).clamp(0.0, 1.0) as f32
             } else {
                 1.0
             };
-            let ease_in = 1.0 - (1.0 - tr).powi(3);
-            let in_alpha = smoothstep(0.0, 0.72, tr);
-            let in_y_off = (1.0 - ease_in) * 7.5;
-            if let Some((old_galley, old_at)) = &self.prev_island_lyric {
-                let old_tr = ((self.t - *old_at) / 0.32).clamp(0.0, 1.0) as f32;
-                let out_alpha = (1.0 - old_tr).powf(1.55);
-                if out_alpha > 0.01 {
-                    let out_y_off = -7.0 * (1.0 - (1.0 - old_tr).powi(2));
-                    let old_pos = lyric_clip.pos(left + content_width - LYRIC_BAR_W / 2.0, center_y - old_galley.size().y / 2.0 + out_y_off);
-                    let old_tint = paint::alpha(if lyric.is_some() { theme::WHITE } else { theme::GRAY }, out_alpha * lyric_alpha);
-                    lyric_clip.painter.galley(old_pos, old_galley.clone(), old_tint);
+            let in_alpha = if bar::animations_enabled() { smoothstep(0.0, 0.85, in_tr) } else { 1.0 } * lyric_alpha;
+            let in_y_off = if bar::animations_enabled() { self.lyric_in_y.pos } else { 0.0 };
+            let in_scale = if bar::animations_enabled() { self.lyric_in_scale.pos.clamp(0.86, 1.04) } else { 1.0 };
+            let active_galley = if (in_scale - 1.0).abs() > 0.006 && !self.island_lyric_text.is_empty() {
+                layout_scaled(&self.island_lyric_text, in_scale)
+            } else {
+                galley
+            };
+            let pos = lyric_clip.pos(lyric_cx, center_y - active_galley.size().y / 2.0 + in_y_off);
+            if lyric.is_some() {
+                let text_rect = active_galley.rect.translate(pos.to_vec2());
+                let split_x = lerp(text_rect.left() - 2.0, text_rect.right() + 2.0, self.lyric_karaoke_p);
+                let clip_r = lyric_clip.painter.clip_rect();
+                // 底层未唱部分：柔和半透白雾
+                lyric_clip.painter.galley_with_override_text_color(
+                    pos,
+                    active_galley.clone(),
+                    paint::alpha(Color32::from_rgb(232, 238, 248), 0.44 * in_alpha),
+                );
+                if clip_r.width() > 1.0 && clip_r.height() > 1.0 {
+                    // 中层 12px 柔和羽化过渡边，杜绝生硬切线
+                    let feather_max_x = (split_x + 12.0 * c.s).max(clip_r.left()).min(clip_r.right());
+                    if feather_max_x > clip_r.left() + 0.5 {
+                        let mid_clip = Rect::from_min_max(clip_r.min, Pos2::new(feather_max_x, clip_r.max.y));
+                        lyric_clip.painter.with_clip_rect(mid_clip).galley_with_override_text_color(
+                            pos,
+                            active_galley.clone(),
+                            paint::alpha(Color32::WHITE, 0.72 * in_alpha),
+                        );
+                    }
+                    // 顶层已唱部分：纯净亮白 + 极淡封面副色微光
+                    let lit_max_x = split_x.max(clip_r.left()).min(clip_r.right());
+                    if lit_max_x > clip_r.left() + 0.5 {
+                        let lit_clip = Rect::from_min_max(clip_r.min, Pos2::new(lit_max_x, clip_r.max.y));
+                        let lit_p = lyric_clip.painter.with_clip_rect(lit_clip);
+                        lit_p.galley_with_override_text_color(
+                            pos + Vec2::new(0.0, 0.6 * c.s),
+                            active_galley.clone(),
+                            paint::alpha(col_b, 0.24 * in_alpha),
+                        );
+                        lit_p.galley_with_override_text_color(
+                            pos,
+                            active_galley,
+                            paint::alpha(Color32::WHITE, in_alpha),
+                        );
+                    }
                 }
+            } else {
+                lyric_clip.painter.galley_with_override_text_color(
+                    pos,
+                    active_galley,
+                    paint::alpha(Color32::from_rgb(236, 240, 248), in_alpha),
+                );
             }
-            let position = lyric_clip.pos(left + content_width - LYRIC_BAR_W / 2.0, center_y - galley.size().y / 2.0 + in_y_off);
-            let in_tint = paint::alpha(if lyric.is_some() { theme::WHITE } else { Color32::from_rgb(225, 230, 238) }, in_alpha * lyric_alpha);
-            lyric_clip.painter.galley(position, galley, in_tint);
             let bars = self.music_bar_levels();
             paint::playback_bars_spectrum(&c, left + content_width - 21.0, center_y, &bars, self.media.playing, col_a, col_b, kick, 16.5);
             if self.pomo.running {

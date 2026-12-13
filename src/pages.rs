@@ -254,31 +254,102 @@ impl App {
     fn draw_music_lyrics(&mut self,c:&Card) {
         let col=c.clipped(243.0,28.0,136.0,74.0);
         c.seg((233.0,32.0),(233.0,98.0),1.0,Color32::from_gray(35));
-        if let Some(lyrics)=&self.ly.lyrics {
-            let current=if lyrics.synced {lyrics.index_at(self.lyric_position())}else{Some(0)};
-            let target=current.unwrap_or(0);
-            let id=egui::Id::new("music-lyrics-scroll");
-            if !self.ly.scroll_animation_started {
-                c.ui.ctx().animate_value_with_time(id,target as f32,0.0);
+        if self.ly.lyrics.is_some() {
+            let lyric_pos = self.lyric_position();
+            let (_, col_b) = self.music_palette();
+            let lyrics = self.ly.lyrics.as_ref().unwrap();
+            let current=if lyrics.synced {lyrics.index_at(lyric_pos)}else{Some(0)};
+            let target=current.unwrap_or(0) as f32;
+            let anim_on = crate::bar_layout::animations_enabled();
+            if !self.ly.scroll_animation_started || !anim_on {
+                self.music_lyrics_scroll.snap(target);
                 self.ly.scroll_animation_started=true;
+            } else {
+                self.music_lyrics_scroll.target = target;
+                self.music_lyrics_scroll.step(self.dt);
+                if !self.music_lyrics_scroll.settled(0.01) {
+                    c.ui.ctx().request_repaint();
+                }
             }
-            let position=c.ui.ctx().animate_value_with_time(id,target as f32,0.3);
-            let first=(position.floor() as usize).saturating_sub(2);
+            let position = self.music_lyrics_scroll.pos;
+            let first=(position.floor().max(0.0) as usize).saturating_sub(2);
+            let col_clip = col.painter.clip_rect();
+            let lyrics = self.ly.lyrics.as_ref().unwrap();
             for (index,line) in lyrics.lines.iter().enumerate().skip(first).take(6) {
                 let distance=index as f32-position;
                 if distance.abs()>2.2 {continue;}
                 let active=current==Some(index);
-                let ink=if active {theme::WHITE}else{theme::GRAY};
-                let row=col.faded((1.0-distance.abs()*0.35).clamp(0.0,1.0));
-                let font=row.font(if active {12.0}else{10.0},if active {W::Semibold}else{W::Regular});
+                let focus = smoothstep(0.92, 0.0, distance.abs());
+                let fade = (1.0 - (distance.abs() / 1.85).powf(1.30)).clamp(0.0, 1.0);
+                if fade <= 0.01 { continue; }
+                let row = col.faded(fade);
+                let font_size = lerp(9.8, 12.3, focus);
+                let weight = if focus > 0.45 { W::Semibold } else { W::Regular };
+                let font = row.font(font_size, weight);
+                let base_ink = mix(theme::GRAY, theme::WHITE, focus);
                 // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换（#200）。
-                let text=crate::rtl_text::display_wrapped(&line.text,132.0*c.s,|s|row.painter.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x).into_owned();
-                let mut job=egui::text::LayoutJob::simple(text,font,ink,132.0*c.s);
-                job.wrap.max_rows=if active {3}else{1};
+                let text=crate::rtl_text::display_wrapped(&line.text,132.0*c.s,|s|row.painter.layout_no_wrap(s.to_owned(),font.clone(),base_ink).size().x).into_owned();
+                let mut job=egui::text::LayoutJob::simple(text,font,base_ink,132.0*c.s);
+                job.wrap.max_rows=if active || focus > 0.55 {3}else{1};
                 job.wrap.break_anywhere=true;
                 let galley=row.painter.layout_job(job);
-                let y=64.0+distance*29.0-galley.size().y/(2.0*c.s);
-                row.painter.galley(row.pos(246.0,y),galley,ink);
+                let y=64.0+distance*28.5-galley.size().y/(2.0*c.s);
+                let pos = row.pos(246.0, y);
+
+                if active && lyrics.synced && col_clip.width() > 1.0 && col_clip.height() > 1.0 {
+                    let start = line.t;
+                    let raw_end = lyrics.lines.iter().skip(index + 1).find(|l| l.t > start).map_or(self.media.duration as f32, |l| l.t);
+                    let end = if raw_end > start { raw_end.min(start + 14.0) } else { start + 4.5 };
+                    let line_p = ((lyric_pos - start) / (end - start).max(0.25)).clamp(0.0, 1.0);
+                    // 未唱底色：柔和半透白雾
+                    row.painter.galley_with_override_text_color(
+                        pos,
+                        galley.clone(),
+                        paint::alpha(Color32::from_rgb(228, 234, 244), 0.45),
+                    );
+                    // 支持多行折行逐行平滑卡拉OK点亮
+                    let total_glyphs: usize = galley.rows.iter().map(|r| r.glyphs.len()).sum::<usize>().max(1);
+                    let mut acc = 0usize;
+                    for r in &galley.rows {
+                        let r_len = r.glyphs.len().max(1);
+                        let lo = acc as f32 / total_glyphs as f32;
+                        let hi = (acc + r_len) as f32 / total_glyphs as f32;
+                        acc += r_len;
+                        let row_p = ((line_p - lo) / (hi - lo).max(0.01)).clamp(0.0, 1.0);
+                        if row_p <= 0.001 { continue; }
+                        let rr = r.rect.translate(pos.to_vec2());
+                        let ry0 = (rr.top() - 1.5).max(col_clip.top()).min(col_clip.bottom());
+                        let ry1 = (rr.bottom() + 1.5).max(ry0).min(col_clip.bottom());
+                        if ry1 <= ry0 + 0.5 { continue; }
+                        let split_x = lerp(rr.left() - 1.0, rr.right() + 1.0, row_p);
+                        let mid_x = (split_x + 10.0 * c.s).max(col_clip.left()).min(col_clip.right());
+                        if mid_x > col_clip.left() + 0.5 {
+                            let mid_clip = Rect::from_min_max(Pos2::new(col_clip.left(), ry0), Pos2::new(mid_x, ry1));
+                            row.painter.with_clip_rect(mid_clip).galley_with_override_text_color(
+                                pos,
+                                galley.clone(),
+                                paint::alpha(Color32::WHITE, 0.74),
+                            );
+                        }
+                        let lit_x = split_x.max(col_clip.left()).min(col_clip.right());
+                        if lit_x > col_clip.left() + 0.5 {
+                            let lit_clip = Rect::from_min_max(Pos2::new(col_clip.left(), ry0), Pos2::new(lit_x, ry1));
+                            let lit_p = row.painter.with_clip_rect(lit_clip);
+                            lit_p.galley_with_override_text_color(
+                                pos + egui::vec2(0.0, 0.5 * c.s),
+                                galley.clone(),
+                                paint::alpha(col_b, 0.20),
+                            );
+                            lit_p.galley_with_override_text_color(
+                                pos,
+                                galley.clone(),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                } else {
+                    row.painter.galley_with_override_text_color(pos, galley, base_ink);
+                }
             }
             if !lyrics.synced {col.text(246.0,39.0,"文本歌词",8.0,W::Regular,theme::GRAY,H::Left);}
         } else {
