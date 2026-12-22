@@ -6,7 +6,7 @@
 
 **一抹微光，一座会呼吸、懂克制、也更轻巧的桌面小岛。**
 
-基于 [原版 岛仔 · Daozai](https://github.com/Renly1994/xiaotang-daozai) 深度二次开发，聚焦**整岛液态下载进度**、**流体弹簧动效**、**背景自适应流动光效**、**Windows 11 实时毛玻璃透底**、**极简卡片重塑**与**低功耗瘦身**。
+基于 [原版 岛仔 · Daozai](https://github.com/Renly1994/xiaotang-daozai) 深度二次开发，聚焦**实时音频频谱律动与丝绒歌词**、**整岛液态下载进度**、**流体弹簧动效**、**背景自适应流动光效**、**Windows 11 实时毛玻璃透底**与**低功耗瘦身**。
 
 [![基于原版](https://img.shields.io/badge/Based%20on-xiaotang--daozai-7955b8?style=flat-square)](https://github.com/Renly1994/xiaotang-daozai)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square)](#构建与-github-releases)
@@ -25,6 +25,7 @@
 
 | 模块 | 本分支改造与新增特性 | 主要位置 |
 | --- | --- | --- |
+| **真实音谱与丝绒歌词** | 零依赖 **WASAPI 实时 6 频段频谱引擎**（512 点 FFT + AGC + 鼓点瞬态检测）、**网易云经典 v2（2.10.x）原生适配**（告别占位标题，自动拉取歌名/封面/歌词）、**封面双色鼓点扫光与呼吸光晕**、**0.48s 丝绒弹簧换句 + 像素级三层羽化卡拉OK点亮**，全形态贯通收起胶囊、**86×4.5px 细条**与展开音乐大卡片 | `src/audio_spectrum.rs` · `src/netease_playback.rs` · `src/paint.rs` · `src/app.rs` · `src/pages.rs` |
 | **整岛下载进度** | 自动监测 Edge / Chrome / Brave / Vivaldi 等浏览器与下载目录（含 `.crdownload` / `.part` / `.aria2` 等），整座小岛背景化作从左到右液态进度条 + **冰白电光青高能脉冲** + 岛内 `下载中… XX%` 指示、**86×4.5px 细条进度**，完成后以**暖金流光通知**展开并一键打开文件位置 | `src/downloads.rs` · `src/app.rs` · `src/extras.rs` |
 | **流体背景光效** | 「星芒极光 / 多彩流光」双方案实时切换、背景明暗与 `±150°` 分裂互补自适应、**CPU/GPU 负载驱动流速（`0.48× → 3.6×`）与高负载暖琥珀高能感**、音乐律动与封面融色、**86×4.5px** 遮挡流光细条、通知与下载自动礼让 | `src/app.rs` · `src/fluid.rs` · `src/model.rs` |
 | **流体弹簧动效** | 按感知响应时间 `response` 建模的非对称展开/收起、内容缩放揭开编排、**全应用按钮独立按压与快点回弹弹簧**、待办/剪贴板/置物架丝滑弹簧滚动、纵深切页、**60/120/144/240Hz** 高刷适配 | `src/anim.rs` · `src/paint.rs` · `src/app.rs` · `src/pages.rs` |
@@ -33,8 +34,19 @@
 | **专注免打扰** | 屏蔽微信 / QQ / 常规弹窗，仅放行喝水与久坐提醒 + 顶栏/胶囊/侧边坞月牙联动徽标 | `src/model.rs` · `src/paint.rs` · `src/side_dock.rs` |
 | **极简农历日历** | 全新深色烟熏玻璃大日期卡片，内置 1900–2100 完整干支农历算法与高对比排版 | `src/calendar_ui.rs` |
 | **精简性能总览** | 移除底部进程榜与总览后台进程枚举大幅减负，统一 `248px` 深色烟熏玻璃卡片；新增 CPU 温度/功耗、GPU 功耗，保留 5 个硬件详情页 + 弹性页签滑块 + 6 种常驻样式 | `src/performance.rs` · `src/performance/` · `src/performance_ui.rs` |
-| **防闪烁避让与日常** | 基于 `PrintWindow` 的统一纯色避让（解决搜索栏/亚克力窗口闪烁）、12 小时逐时天气、待办两行长标题显示、vivo 原子待办桥接、**永久移除 AI 额度模块与在线更新弹窗** | `src/solid_avoid.rs` · `src/weather_ui.rs` · `src/pages.rs` · `src/updates.rs` |
+| **防闪烁避让与日常** | 基于 `PrintWindow` 的统一纯色避让（修复 `BitBlt` 回退时的 1 秒闪烁震荡）、**设置页与托盘「开机启动」直连 `Daozai-AutoStart` 计划任务**（保留本地同步服务、无黑框并自动去重）、12 小时逐时天气、待办两行长标题显示、vivo 原子待办桥接、**精简「关于」页与永久移除 AI 额度模块及在线更新弹窗** | `src/solid_avoid.rs` · `src/tray.rs` · `src/extras.rs` · `src/weather_ui.rs` · `src/updates.rs` |
 | **自动 Release** | Tag 触发 GitHub Actions 自动编译 Windows 安装包、便携包与 `SHA256SUMS.txt` | `.github/workflows/release.yml` |
+
+---
+
+## 真·音频频谱律动 & 丝绒弹簧卡拉OK歌词
+
+告别千篇一律的模拟假声波——内置零第三方依赖的 **WASAPI 回环实时频谱引擎**，仅在音乐播放时开启采集、暂停后自动释放零占用，并打通收起胶囊、`86×4.5px` 细条与展开音乐卡片三大形态：
+
+- **网易云音乐经典 v2 原生适配**：除 v3 外同步解析 2.10.x 客户端的 `cloudmusic.elog` 与顶层数组队列（`queue` / `history`），过滤 SMTC「网易音乐」占位标题，精准拉取歌名、歌手、高清封面与同步歌词；前奏/间奏优雅回落显示「歌名 · 歌手」。
+- **6 频段封面主色频谱 + 鼓点扫光光晕**：512 点 Hann 窗 Radix-2 FFT 拆分低/中/高频能量并配自适应增益（AGC）与低音瞬态检测（`beat_kick`）；右侧 6 根弹簧声波柱实时跃动，左侧方圆角封面泛出低音呼吸光晕，背景随鼓点叠加封面双色扫光与波峰提亮。
+- **0.48s 丝绒阻尼换句 + 像素级卡拉OK点亮**：收起胶囊与展开卡片统一改用 `galley_with_override_text_color` 实现真透明度渐隐——旧词轻浮微缩淡出，新词由丝绒弹簧推入并带柔和落位缓冲；当前句随演唱进度以 **12px 羽化边缘** 从左至右平滑点亮为亮白并辅以极淡封面副色微光，支持多行折行歌词逐行点亮。
+- **86×4.5px 遮挡细条同步律动**：触发顶部避让或极简模式后，细条在播歌时同步化作随真实鼓点跳动的封面色律动光条。
 
 ---
 
@@ -116,7 +128,8 @@
 | --- | --- |
 | **Windows 11 实时毛玻璃透底** | 为经典皮肤接入原生 `CreateHostBackdropBrush` 实时模糊合成，告别灰白雾面，保留通透层次感。 |
 | **动态居中常驻胶囊** | 时间始终严格居中显示，左右两侧的 CPU/内存、天气、电池等常驻模块自动对称均衡排列，并可在设置中按勾选自由组合。 |
-| **PrintWindow 防闪烁避让** | 统一采用 `PrintWindow(PW_RENDERFULLCONTENT)` 与 24px 瓦片二维边缘检测，彻底消除避让盲区与在 Word / 浏览器搜索栏附近反复闪烁的问题。 |
+| **可视化开机启动管理** | 「设置 → 通用 → 启动」与系统托盘菜单双向同步，优先直接控制 `Daozai-AutoStart` 计划任务（无黑框调用、保留日历与待办同步服务、自动清理重复 `HKCU\Run` 启动项），未安装计划任务时自动回退至常规注册表启动项；同时精简「关于」页面布局。 |
+| **PrintWindow 防闪烁避让** | 统一采用 `PrintWindow(PW_RENDERFULLCONTENT)` 与 24px 瓦片二维边缘检测，并修复硬件加速窗口回退 `BitBlt` 时折叠态误清护栏导致的 1 秒震荡闪烁问题。 |
 | **12 小时天气 & 两行待办** | 天气页新增未来 **12 小时逐时预报**；待办清单支持超长标题自动两行折行显示；支持 vivo 原子待办本地快照桥接。 |
 | **纯粹无打扰 & 低功耗瘦身** | **永久移除 AI 额度模块**与后台账号轮询、禁用上游在线自动更新弹窗；配合 `shade_mesh` 顶点共享、按需硬件采样、30fps 低耗流光节拍与可复用 `DIBSection`，全天挂在桌面依然轻盈省电。 |
 
@@ -132,8 +145,8 @@
 仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)。只需创建并推送一个以 `v` 开头的标签：
 
 ```bash
-git tag v0.6.66-mod.29
-git push origin v0.6.66-mod.29
+git tag v0.6.66-mod.34
+git push origin v0.6.66-mod.34
 ```
 
 GitHub Actions 会自动拉取 Windows 环境与 NSIS、运行 `scripts/package.ps1`，并在对应 Tag 的 **Releases** 页面自动生成发布说明与以下附件：

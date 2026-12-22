@@ -72,6 +72,8 @@ struct Shell {
     tray: Option<daozai::tray::Tray>,
     #[cfg(windows)]
     autostart: bool,
+    #[cfg(windows)]
+    settings_was_open: bool,
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
     bt_rx: Option<daozai::bt::Service>,
@@ -226,6 +228,8 @@ impl Shell {
             tray,
             #[cfg(windows)]
             autostart,
+            #[cfg(windows)]
+            settings_was_open: false,
             #[cfg(windows)]
             bt_rx: None,
             bt: Vec::new(),
@@ -801,7 +805,16 @@ impl eframe::App for Shell {
                 },
                 Cmd::QuotaRefresh | Cmd::QuotaConnected => {},
                 Cmd::ToggleAutostart=>{
-                    #[cfg(windows)] {let want=!self.autostart;match daozai::tray::set_autostart(want){Ok(())=>self.autostart=want,Err(e)=>self.app.say(e)}}
+                    #[cfg(windows)] {
+                        let want=!self.autostart;
+                        match daozai::tray::set_autostart(want){
+                            Ok(())=>{
+                                self.autostart=want;
+                                self.app.say(if want{"已设为开机启动"}else{"已取消开机启动"});
+                            }
+                            Err(e)=>self.app.say(e),
+                        }
+                    }
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
@@ -847,6 +860,13 @@ impl eframe::App for Shell {
         }
 
 
+        #[cfg(windows)]
+        {
+            if self.app.settings_open && !self.settings_was_open {
+                self.autostart = daozai::tray::autostart_enabled();
+            }
+            self.settings_was_open = self.app.settings_open;
+        }
         #[cfg(windows)] let autostart = self.autostart;
         #[cfg(not(windows))] let autostart = false;
         self.app.settings_ui(ctx, autostart);

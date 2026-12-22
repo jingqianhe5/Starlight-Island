@@ -549,7 +549,81 @@ fn run_key() -> Option<HKEY> {
     }
 }
 
-pub fn autostart_enabled() -> bool {
+const AUTOSTART_TASK: &str = "Daozai-AutoStart";
+
+/// 解码 `schtasks.exe` 输出（优先按 UTF-16 LE/BE BOM 解码，否则按 UTF-8 有损解码）。
+fn decode_schtasks_output(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let u16s: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let u16s: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// 从任务计划 XML 判断是否启用（与系统语言无关；`<Settings>` 下缺省 `<Enabled>` 即为启用）。
+fn parse_task_enabled(xml: &str) -> bool {
+    let section = xml
+        .split_once("<Settings")
+        .and_then(|(_, rest)| rest.split_once("</Settings>").map(|(s, _)| s))
+        .unwrap_or(xml);
+    let compact: String = section
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    !compact.contains("<enabled>false</enabled>")
+}
+
+fn schtasks_command(args: &[&str]) -> Option<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("schtasks.exe")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW，无黑框闪烁
+        .output()
+        .ok()
+}
+
+/// 查询 `Daozai-AutoStart` 计划任务状态：`Some(enabled)` 表示任务存在，`None` 表示未安装该任务。
+fn scheduled_task_state() -> Option<bool> {
+    let out = schtasks_command(&["/query", "/tn", AUTOSTART_TASK, "/xml"])?;
+    if !out.status.success() {
+        return None;
+    }
+    let xml = decode_schtasks_output(&out.stdout);
+    xml.contains("<Task").then(|| parse_task_enabled(&xml))
+}
+
+fn set_scheduled_task(on: bool) -> Result<bool, String> {
+    if scheduled_task_state().is_none() {
+        return Ok(false);
+    }
+    let flag = if on { "/enable" } else { "/disable" };
+    let out = schtasks_command(&["/change", "/tn", AUTOSTART_TASK, flag])
+        .ok_or_else(|| "无法调用 schtasks.exe 修改开机启动任务".to_string())?;
+    if !out.status.success() {
+        let err = decode_schtasks_output(&out.stderr);
+        let msg = err.trim();
+        return Err(if msg.is_empty() {
+            format!("修改开机启动任务失败（退出码 {:?}）", out.status.code())
+        } else {
+            format!("修改开机启动任务失败：{msg}")
+        });
+    }
+    Ok(true)
+}
+
+fn run_autostart_enabled() -> bool {
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_QUERY_VALUE, &mut key).0 != 0 {
@@ -562,7 +636,27 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
+fn delete_run_autostart() {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key).0 == 0 {
+            let _ = RegDeleteValueW(key, RUN_VALUE);
+            let _ = RegCloseKey(key);
+        }
+    }
+}
+
+pub fn autostart_enabled() -> bool {
+    scheduled_task_state().unwrap_or_else(run_autostart_enabled)
+}
+
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    // 优先同步现有的 Daozai-AutoStart 计划任务（保留本地日历/待办同步桥接），
+    // 并清理可能重复的 HKCU\Run 项；若未安装计划任务，则回退到常规注册表启动项。
+    if set_scheduled_task(on)? {
+        delete_run_autostart();
+        return Ok(());
+    }
     unsafe {
         if on {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -576,11 +670,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
                 return Err(format!("写 HKCU\\Run 失败：{}", rc.0));
             }
         } else {
-            let mut key = HKEY::default();
-            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key).0 == 0 {
-                let _ = RegDeleteValueW(key, RUN_VALUE);
-                let _ = RegCloseKey(key);
-            }
+            delete_run_autostart();
         }
     }
     Ok(())
@@ -644,6 +734,26 @@ mod tests {
             [CMD_EXIT, CMD_START, CMD_MASCOT, CMD_ABOUT, CMD_MINIMAL],
             [1, 2, 3, 4, 5]
         );
+    }
+
+    #[test]
+    fn parses_scheduled_task_enabled_flag_and_utf16_output() {
+        let omitted = r#"<Task><Settings><StartWhenAvailable>true</StartWhenAvailable></Settings></Task>"#;
+        let explicit_true = r#"<Task><Settings><Enabled>true</Enabled></Settings></Task>"#;
+        let explicit_false = r#"<Task><Settings><Enabled>false</Enabled></Settings></Task>"#;
+        let trigger_disabled_only = r#"<Task><Settings><AllowStartOnDemand>true</AllowStartOnDemand></Settings><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers></Task>"#;
+        assert!(parse_task_enabled(omitted));
+        assert!(parse_task_enabled(explicit_true));
+        assert!(!parse_task_enabled(explicit_false));
+        assert!(parse_task_enabled(trigger_disabled_only));
+
+        let mut utf16_le = vec![0xFFu8, 0xFE];
+        for unit in explicit_false.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_schtasks_output(&utf16_le);
+        assert!(!parse_task_enabled(&decoded));
+        assert!(!parse_task_enabled(&decode_schtasks_output(explicit_false.as_bytes())));
     }
 }
 
