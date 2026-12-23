@@ -202,7 +202,8 @@ fn sig_similar(a: u64, b: u64) -> bool {
 /// 记录智能纯色避让的防抖、护栏与防震荡锁定状态：
 /// - 同一周边粗略特征或单帧切窗/闪烁抖动不触发“先隐藏再弹出”；
 /// - 连续 3 帧（约 1.5s）确认非纯色才收起；
-/// - 同一前台窗口若因中心纯色与边缘按钮分歧产生过一次隐藏又立即恢复，则锁定保持显示直到切窗。
+/// - 同一前台窗口若因中心纯色与边缘按钮分歧、PrintWindow/BitBlt 混杂或半透明圆角边缘
+///   产生连续快速跳变，则强制冷却并锁定保持显示直到切换窗口。
 #[derive(Default, Debug)]
 pub struct AvoidTrack {
     current_non_solid: bool,
@@ -213,16 +214,36 @@ pub struct AvoidTrack {
     last_restore_fg: Option<isize>,
     locked_visible_fg: Option<isize>,
     settle_ticks: u8,
+    tick: u32,
+    last_flip_tick: u32,
+    rapid_flips: u8,
 }
 
+/// 同一前台窗口内两次状态翻转间隔小于等于该值（约 8 秒）视为快速抖动。
+const RAPID_FLIP_GAP_TICKS: u32 = 16;
+/// `step_direct` 每次状态翻转后的最小保持期（约 2 秒），杜绝秒级反复跳动。
+const DIRECT_COOLDOWN_TICKS: u8 = 4;
+
 impl AvoidTrack {
+    fn record_flip(&mut self) {
+        if self.last_flip_tick > 0 && self.tick.saturating_sub(self.last_flip_tick) <= RAPID_FLIP_GAP_TICKS {
+            self.rapid_flips = self.rapid_flips.saturating_add(1);
+        } else {
+            self.rapid_flips = 1;
+        }
+        self.last_flip_tick = self.tick;
+    }
+
     pub fn step(&mut self, collapsed: bool, fg: isize, any_non_solid: bool, sig: u64) -> bool {
+        self.tick = self.tick.saturating_add(1);
         let fg_changed = self.last_fg != 0 && self.last_fg != fg;
         self.last_fg = fg;
         if fg_changed {
             // 切窗瞬间常伴随过渡动画或重绘，清零非纯色计数并解除上一窗口的防震荡锁。
             self.non_solid_streak = 0;
             self.settle_ticks = 0;
+            self.rapid_flips = 0;
+            self.last_flip_tick = 0;
             if self.locked_visible_fg != Some(fg) {
                 self.locked_visible_fg = None;
             }
@@ -235,6 +256,7 @@ impl AvoidTrack {
             }
         }
 
+        let prev = self.current_non_solid;
         if collapsed {
             self.non_solid_streak = 0;
             if any_non_solid {
@@ -297,43 +319,76 @@ impl AvoidTrack {
             }
         }
 
+        if self.current_non_solid != prev {
+            self.record_flip();
+        }
         self.current_non_solid
     }
 
     /// 直接透过 PrintWindow 采到岛体正后方真实像素时的状态机：
-    /// 展开与折叠采样区域一致，只需 2 帧防抖即可灵敏收起或恢复（同一浏览器/IDE 内反复切标签也能稳定响应）；
-    /// 若同一前台窗口此前已因 BitBlt 回退分歧被锁定可见，则仅在切窗后才解除，避免 PrintWindow 偶发抖动打破锁定。
+    /// - 展开与折叠双向均要求连续 2 帧一致，避免单帧抖动；
+    /// - 保留同窗口的 `settle_ticks` / `locked_visible_fg`，绝不因 PrintWindow 与 BitBlt 交替而清零护栏；
+    /// - 每次翻转后进入最短 2 秒冷静期；若同一窗口短时间内连续快速翻转 3 次（如重叠窗口/圆角阴影震荡），
+    ///   自动锁定保持显示直到切窗。正常慢速切标签不受影响。
     pub fn step_direct(&mut self, collapsed: bool, fg: isize, any_non_solid: bool) -> bool {
+        self.tick = self.tick.saturating_add(1);
         let fg_changed = self.last_fg != 0 && self.last_fg != fg;
         self.last_fg = fg;
-        self.guarded_perimeter = None;
-        self.settle_ticks = 0;
         if fg_changed {
             self.non_solid_streak = 0;
             self.solid_streak = 0;
+            self.settle_ticks = 0;
+            self.rapid_flips = 0;
+            self.last_flip_tick = 0;
+            self.guarded_perimeter = None;
             if self.locked_visible_fg != Some(fg) {
                 self.locked_visible_fg = None;
             }
+        } else {
+            self.settle_ticks = self.settle_ticks.saturating_sub(1);
         }
         if self.locked_visible_fg == Some(fg) {
             self.non_solid_streak = 0;
+            self.solid_streak = 0;
             self.current_non_solid = false;
             return false;
         }
+        if self.settle_ticks > 0 {
+            // 冷静期内仅重置相反方向计数，防止冷静期刚结束就瞬间反转。
+            self.non_solid_streak = 0;
+            self.solid_streak = 0;
+            return self.current_non_solid;
+        }
 
+        let prev = self.current_non_solid;
         if any_non_solid {
             self.solid_streak = 0;
             self.non_solid_streak = self.non_solid_streak.saturating_add(1);
-            if collapsed || self.non_solid_streak >= 2 {
+            if self.non_solid_streak >= 2 {
                 self.current_non_solid = true;
             }
         } else {
             self.non_solid_streak = 0;
             self.solid_streak = self.solid_streak.saturating_add(1);
-            if !collapsed || self.solid_streak >= 2 {
+            if self.solid_streak >= 2 {
                 self.current_non_solid = false;
             }
         }
+        if self.current_non_solid != prev {
+            self.record_flip();
+            if !fg_changed && self.rapid_flips >= 3 {
+                // 同一前台窗口内短时间反复跳变，强制锁定保持显示直至切换窗口。
+                self.locked_visible_fg = Some(fg);
+                self.current_non_solid = false;
+                self.non_solid_streak = 0;
+                self.solid_streak = 0;
+                self.settle_ticks = 0;
+            } else {
+                self.settle_ticks = DIRECT_COOLDOWN_TICKS;
+            }
+        }
+        // 保持与参数 `collapsed` 语义一致的防御：若外部未折叠但状态已一致，无额外副作用。
+        let _ = collapsed;
         self.current_non_solid
     }
 }
@@ -723,18 +778,34 @@ mod win {
                 if ok {
                     let src = std::slice::from_raw_parts(self.bits.cast::<[u8; 4]>(), total_cap);
                     let mut pixels = Vec::with_capacity((ow as usize) * (oh as usize));
-                    let mut any_non_zero = false;
+                    let mut unpainted = 0usize;
+                    let mut fill_sample: Option<[u8; 4]> = None;
                     for row in 0..oh as usize {
                         let y = (rel_y as usize) + row;
                         let start = y * stride + (rel_x as usize);
                         let slice = &src[start..start + (ow as usize)];
-                        if !any_non_zero && slice.iter().any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0 || p[3] != 0) {
-                            any_non_zero = true;
+                        for &p in slice {
+                            if p == [0, 0, 0, 0] {
+                                unpainted += 1;
+                            } else if fill_sample.is_none() {
+                                fill_sample = Some(p);
+                            }
+                            pixels.push(p);
                         }
-                        pixels.extend_from_slice(slice);
                     }
-                    if any_non_zero {
-                        result = Some((pixels, ow as usize, oh as usize));
+                    // 超过一半是未绘制透明零像素（如 PrintWindow 遇到部分硬件加速/分层窗口）视为抓取失败，回退 BitBlt。
+                    // 若仅存在少量圆角/阴影透明角像素，则用邻近已绘制底色填充，避免误造出黑白锐边触发频繁避让。
+                    if let Some(sample) = fill_sample {
+                        if unpainted * 2 <= pixels.len() {
+                            if unpainted > 0 {
+                                for p in &mut pixels {
+                                    if *p == [0, 0, 0, 0] {
+                                        *p = sample;
+                                    }
+                                }
+                            }
+                            result = Some((pixels, ow as usize, oh as usize));
+                        }
                     }
                 }
                 SelectObject(mem_dc, prev);
@@ -903,13 +974,72 @@ mod tests {
             // 标签页有内容 -> 连续 2 帧后收起
             assert!(!track.step_direct(false, browser, true));
             assert!(track.step_direct(false, browser, true));
+            // 正常阅读停留（超过快速抖动间隔），不误触发防震荡锁
+            for _ in 0..20 {
+                assert!(track.step_direct(true, browser, true));
+            }
             // 切回纯色空白标签页 -> 连续 2 帧后恢复显示
             assert!(track.step_direct(true, browser, false));
             assert!(!track.step_direct(true, browser, false));
+            for _ in 0..20 {
+                assert!(!track.step_direct(false, browser, false));
+            }
         }
-        // 同一窗口内反复切标签后，再次出现文字内容仍必须正常收起，绝不被永久锁死
+        // 同一窗口内正常慢速反复切标签后，再次出现文字内容仍必须正常收起，绝不被永久锁死
         assert!(!track.step_direct(false, browser, true));
         assert!(track.step_direct(false, browser, true));
+    }
+
+    #[test]
+    fn direct_mode_locks_visible_on_rapid_oscillation_until_fg_changes() {
+        // 复现重叠窗口（如 Word + 微信）下 PrintWindow 边缘/半透明造成的秒级反复跳动：
+        // 1) 每次状态翻转至少保持 4 tick（约 2 秒）冷静期；
+        // 2) 短时间内同一前台窗口连续跳变 3 次后自动锁定显示，直到切换窗口。
+        let mut track = AvoidTrack::default();
+        let fg = 7777isize;
+        // 第一次收起
+        assert!(!track.step_direct(false, fg, true));
+        assert!(track.step_direct(false, fg, true));
+        // 冷静期内即使立刻变成 false 也不允许弹回（settle_ticks 4→3→2→1 保持稳态，第 4 帧开始计数第 5 帧翻转）
+        for _ in 0..3 {
+            assert!(track.step_direct(true, fg, false));
+        }
+        // 冷静期结束后 2 帧恢复显示（第 2 次翻转）
+        assert!(track.step_direct(true, fg, false));
+        assert!(!track.step_direct(true, fg, false));
+        for _ in 0..3 {
+            assert!(!track.step_direct(false, fg, true));
+        }
+        // 短时间内再次尝试收起（第 3 次翻转）-> 自动锁定可见直到切窗
+        assert!(!track.step_direct(false, fg, true));
+        assert!(!track.step_direct(false, fg, true));
+        for _ in 0..30 {
+            assert!(!track.step_direct(false, fg, true), "同窗口快速抖动必须锁定保持显示");
+        }
+        // 切换到新窗口后锁解除，新窗口真实有内容仍能正常收起
+        let other = 8888isize;
+        assert!(!track.step_direct(false, other, true));
+        assert!(track.step_direct(false, other, true));
+    }
+
+    #[test]
+    fn mixed_printwindow_and_bitblt_never_oscillates_or_clears_cooldown() {
+        // 复现 PrintWindow 偶发成功/失败导致 `step_direct` 与 `step` 交替调用：
+        // `step_direct` 绝不能清零 `step` 建立的冷静期与防震荡锁。
+        let mut track = AvoidTrack::default();
+        let fg = 5555isize;
+        let sig = strip_signature(&[&[[245, 245, 245, 255], [235, 110, 60, 255]]]);
+        // 先经 BitBlt 收起并恢复一次，建立 settle_ticks = 8 冷静期
+        assert!(!track.step(false, fg, true, sig));
+        assert!(!track.step(false, fg, true, sig));
+        assert!(track.step(false, fg, true, sig));
+        assert!(track.step(true, fg, false, 0));
+        assert!(!track.step(true, fg, false, 0));
+        // 冷静期内交替来回喂 PrintWindow(true) 和 BitBlt(true)，必须始终保持稳定显示
+        for _ in 0..8 {
+            assert!(!track.step_direct(false, fg, true));
+            assert!(!track.step(false, fg, true, sig));
+        }
     }
 
     #[test]
